@@ -817,7 +817,7 @@ class MusicQuizPlus(PluginProvider):
             "players": sorted(players, key=lambda p: p["name"].casefold()),
             "playlists": sorted(playlists, key=lambda p: p["name"].casefold()),
             "genres": sorted(genres, key=lambda g: g["name"].casefold()),
-            "themes": await theme_options(self.mass),
+            "themes": await theme_options(),
             "modes": [
                 {"key": mode.value, "label": label, "needs_ai": mode in AI_MODES}
                 for mode, label in MODE_LABELS.items()

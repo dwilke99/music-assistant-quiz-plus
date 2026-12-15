@@ -17,7 +17,7 @@ getrennt von Music Assistant aktualisiert.
 | **Verfremdet:** rückwärts, doppelt so schnell, Zeitlupe, Mickymaus, tiefe Stimme, nur Bass oder ohne Gesang. | 0.3 |
 | **Lyrics ergänzen:** Die Musik stoppt vor einer Zeile, alle tippen die nächsten Worte. | 0.3 |
 | **Teams** (2 bis 4) für alle Spielarten, mit Teamwertung auf dem Fernseher. | 0.3 |
-| **Themenrunden:** Jahrzehnte, Genres, Lieblingssongs (auch die anderer Nutzer), Meistgespielt, One-Hit-Wonder (KI). | 0.3 |
+| **Themenrunden:** Jahrzehnte, Genres, eigene Lieblingssongs, Meistgespielt, One-Hit-Wonder (KI). | 0.3 |
 | **Echo Dots:** Ringlicht zeigt die Spielphase, eine Taste löst den nächsten Schritt aus (über Home Assistant). | 0.3 |
 
 ## Begleitbildschirm
@@ -113,7 +113,7 @@ kommen sie ins kleinste) und können es in der Lobby wechseln. Ein Team hat die 
 seiner Mitglieder.
 
 **Themenrunden:** Statt oder zusätzlich zu Playlists Themen und Genres der Bibliothek ankreuzen.
-Lieblingssongs gelten pro Music-Assistant-Nutzer. One-Hit-Wonder sucht die KI aus zufälligen
+„Meine Lieblingssongs“ sind die Likes des Nutzers, der das Spiel anlegt; die Likes anderer Nutzer bleiben privat. One-Hit-Wonder sucht die KI aus zufälligen
 Songs der Bibliothek.
 
 ## Intelligenter Ausschnitt
