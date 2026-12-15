@@ -1,0 +1,19 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  # the checks every release gets in the community catalog: the manifest, the requirements
+  # against a channel and loading the provider in the server image of that channel
+  catalog:
+    name: Catalog checks
+    uses: music-assistant/community-catalog/.github/workflows/check-provider.yml@main
+    with:
+      folder: music_quiz_plus
+      channel: nightly

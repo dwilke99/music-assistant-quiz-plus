@@ -1,0 +1,27 @@
+{
+  "manifest": {
+    "name": "Musikquiz Plus",
+    "description": "Begleitbildschirm für den Fernseher, intelligente Songausschnitte und neue Spiele (Jahr raten, KI-Hintergrundfragen) für das Musikquiz."
+  },
+  "config_entries": {
+    "access_code": {
+      "label": "Zugangscode für den Begleitbildschirm",
+      "description": "Optional. Mit Code lautet die Adresse http://<IP von Music Assistant>:8097/quizplus/<Code>, ohne Code .../quizplus/tv. Nur Buchstaben und Ziffern."
+    },
+    "show_options": {
+      "label": "Antwortoptionen auf dem Bildschirm zeigen",
+      "description": "Aus: Die Optionen sieht jeder nur auf seinem Handy. An: Der Bildschirm zeigt sie wie der Präsentationsmodus des eingebauten Quiz, bei Guess the Song also die Songtitel."
+    },
+    "smart_start_builtin": {
+      "label": "Intelligenter Ausschnitt im eingebauten Musikquiz",
+      "description": "Springt in jeder Runde des eingebauten Musikquiz an eine gut erkennbare Stelle des Songs (meist den ersten Refrain), gewählt aus der Audio-Analyse. Aus: Das eingebaute Quiz startet wie gewohnt am Anfang."
+    },
+    "ai_engine": {
+      "label": "KI für Hintergrundfragen",
+      "description": "Die KI, die die Fragen der Spielart „Hintergrundfragen“ schreibt."
+    }
+  },
+  "page": {
+    "label": "Musikquiz Plus"
+  }
+}
