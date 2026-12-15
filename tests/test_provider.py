@@ -185,7 +185,17 @@ async def test_host_page_serves_form_and_options(mass: MusicAssistant) -> None:
         make_mocked_request("GET", "/api/options"), "api/options"
     )
     data = json.loads(options.body)  # type: ignore[attr-defined]
-    assert set(data) == {"players", "playlists", "ai_available"}
+    assert set(data) == {
+        "players",
+        "playlists",
+        "genres",
+        "themes",
+        "modes",
+        "effects",
+        "ai_available",
+    }
+    assert {m["key"] for m in data["modes"]} >= {"intro_blitz", "lyrics", "who_sings"}
+    assert any(t["uri"].endswith("decade/1980") for t in data["themes"])
     state = await plus.handle_page_request(make_mocked_request("GET", "/api/state"), "api/state")
     assert json.loads(state.body)["companion_url"].endswith("/quizplus/tv")  # type: ignore[attr-defined]
 
@@ -223,3 +233,83 @@ async def test_builtin_round_moves_to_the_smart_start(mass: MusicAssistant) -> N
         plus._maybe_move_builtin_round(quiz, state)  # the same round only once
         await asyncio.sleep(0.1)
     seek.assert_awaited_once_with("venue", 61)
+
+
+async def test_clips_are_served_and_themes_load(mass: MusicAssistant) -> None:
+    """A made clip is served as WAV under the access code; themes load from the library."""
+    _quiz, url = await _setup(mass)
+    plus = _plus(mass)
+    plus._clip_data["abc"] = b"RIFF0000WAVE"
+    async with aiohttp.ClientSession() as session:
+        async with session.get(f"{url}/clip/abc/Musikquiz.wav") as response:
+            assert response.status == 200
+            assert response.content_type == "audio/wav"
+            assert await response.read() == b"RIFF0000WAVE"
+        async with session.get(f"{url}/clip/nope/Musikquiz.wav") as response:
+            assert response.status == 404
+    for theme in ("decade/1980", "favorites", "most_played"):
+        assert await plus.themes.tracks(theme) == []  # an empty library
+
+
+async def test_echo_dot_ring_and_button(mass: MusicAssistant) -> None:
+    """The ring lights follow the phase, a button press does the next step."""
+    await _setup(mass)
+    plus = _plus(mass)
+    calls: list[tuple[str, str, Any]] = []
+    callbacks: list[Any] = []
+
+    async def call_service(domain: str, service: str, data: Any = None, target: Any = None) -> None:
+        calls.append((service, (data or {}).get("rgb_color"), target))
+
+    async def subscribe_entities(callback: Any, entity_ids: list[str]) -> Any:
+        callbacks.append(callback)
+        return lambda: None
+
+    hass = SimpleNamespace(call_service=call_service, subscribe_entities=subscribe_entities)
+    settings = {
+        "ring_lights": "light.echo_ring, light.other_ring",
+        "button_entities": "event.echo_button",
+    }
+    get_value = plus.config.get_value
+
+    async def load_tracks(_uris: list[str]) -> list[TrackInfo]:
+        return [SONG]
+
+    with (
+        patch.object(plus, "_hass", return_value=hass),
+        patch.object(
+            type(plus.config),
+            "get_value",
+            lambda _self, key, *a: settings.get(key) or get_value(key),
+        ),
+        patch.object(plus, "load_tracks", load_tracks),
+        patch.object(plus, "play_clip", AsyncMock()),
+        patch.object(plus, "play_track", AsyncMock()),
+        patch.object(plus, "stop_player", AsyncMock()),
+    ):
+        await plus._host_action(
+            "create",
+            {"mode": "year_guess", "sources": ["x"], "player_id": "p", "auto_advance_seconds": 0},
+        )
+        for _ in range(50):
+            if plus.engine.game and not plus.engine.game.preparing:
+                break
+            await asyncio.sleep(0.05)
+        await asyncio.sleep(0.05)
+        assert calls[-1] == (
+            "turn_on",
+            [0, 90, 255],
+            {"entity_id": ["light.echo_ring", "light.other_ring"]},
+        )
+        assert len(callbacks) == 1
+        plus.engine.join("Dirk")
+        callbacks[0]({"c": {"event.echo_button": {"+": {"s": "2026-12-15T12:00:00"}}}})
+        await asyncio.sleep(0.05)
+        assert plus.engine.game.phase == "answering"
+        assert calls[-1][1] == [255, 150, 0]
+        callbacks[0]({"c": {"event.echo_button": {"+": {"s": "again"}}}})  # bounces
+        await asyncio.sleep(0.05)
+        assert plus.engine.game.phase == "answering"
+        await plus._host_action("end", {})
+        await asyncio.sleep(0.05)
+        assert calls[-1][0] == "turn_off"

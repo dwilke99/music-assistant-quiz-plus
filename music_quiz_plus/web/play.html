@@ -34,6 +34,10 @@
   .eq span { width:9px; background:var(--accent); border-radius:5px; animation:eq 1s ease-in-out infinite; }
   .eq span:nth-child(2){animation-delay:-.2s}.eq span:nth-child(3){animation-delay:-.4s}.eq span:nth-child(4){animation-delay:-.6s}.eq span:nth-child(5){animation-delay:-.8s}
   @keyframes eq { 0%,100%{height:20%} 50%{height:100%} }
+  .teams { display:grid; grid-template-columns:repeat(2,1fr); gap:8px; }
+  .teams button { background:rgba(255,255,255,.07); border:3px solid var(--c); display:flex; justify-content:space-between; align-items:center; }
+  .teams button.sel { background:var(--c); }
+  .teams small { font-size:14px; opacity:.8; }
   .row { display:flex; justify-content:space-between; font-size:17px; padding:6px 0; border-bottom:1px solid rgba(255,255,255,.06); }
 </style>
 </head>
@@ -48,7 +52,9 @@ const KEY = "quizplus-token:" + base;
 let token = localStorage.getItem(KEY) || "";
 let state = { phase: "idle" };
 let clockOffset = 0;
-let pickDecade = null, pickYear = null, sending = false, lastRoundKey = null;
+let pickDecade = null, pickYear = null, sending = false, lastRoundKey = null, pickTeam = null, typed = "";
+const CHOICE = ["facts", "who_sings", "intro_blitz", "effects"];
+const isChoice = (s) => CHOICE.includes(s.quiz_type);
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
 const now = () => Date.now() / 1000 + clockOffset;
@@ -66,7 +72,10 @@ function apply(next) {
   state = next;
   const round = state.current_round;
   const key = round ? `${round.round_index}:${round.listen_started_at}` : null;
-  if (key !== lastRoundKey) { lastRoundKey = key; pickDecade = null; pickYear = null; }
+  if (key !== lastRoundKey) { lastRoundKey = key; pickDecade = null; pickYear = null; typed = ""; }
+  // keep the text a player is typing: only redraw when something else changed
+  const typing = document.activeElement && document.activeElement.id === "words";
+  if (typing && state.phase === "answering" && !(state.you && state.you.answer)) { tick(); return; }
   render();
 }
 
@@ -79,40 +88,48 @@ function render() {
     return;
   }
   if (!you) {
-    app.innerHTML = `<h1>Mitspielen</h1><p>${s.quiz_type === "facts" ? "Hintergrundfragen" : "Jahr raten"}</p>
+    app.innerHTML = `<h1>Mitspielen</h1><p>${esc(s.mode_label || "")}</p>
       <input id="name" maxlength="20" placeholder="Dein Name" autocomplete="nickname">
+      ${teamPicker(s, pickTeam)}
       <button id="join">Beitreten</button>`;
+    bindTeams(app, (t) => { pickTeam = t; const n = $("name").value; render(); $("name").value = n; });
     $("join").onclick = join;
     $("name").onkeydown = (e) => { if (e.key === "Enter") join(); };
     return;
   }
   if (s.phase === "lobby") {
-    app.innerHTML = `<h1>Du bist dabei!</h1><p>Warte, bis der Gastgeber startet. ${s.players.length} Spieler sind da.</p>
+    app.innerHTML = `<h1>Du bist dabei!</h1><p>${esc(s.mode_label || "")}: Warte, bis der Gastgeber startet. ${s.players.length} Spieler sind da.</p>
+      ${s.teams && s.teams.length ? `<p>Dein Team (tippen zum Wechseln):</p>${teamPicker(s, you.team)}` : ""}
       ${s.preparing ? `<p>Runden werden vorbereitet (${s.prepared}/${s.round_count}) …</p>` : ""}`;
+    bindTeams(app, (t) => post("play/join", { name: you.name, token, team: t }).catch((e) => { $("err").textContent = e.message; }));
     return;
   }
   if (s.phase === "listening") {
     app.innerHTML = `<h1>Hör gut zu …</h1><div class="eq"><span></span><span></span><span></span><span></span><span></span></div>
-      <div class="count" id="count"></div><p>Gleich kommt die Frage zum Song.</p>`;
+      <div class="count" id="count"></div><p>${s.quiz_type === "lyrics" ? "Gleich stoppt die Musik. Merk dir, wie es weitergeht!" : "Gleich kommt die Frage zum Song."}</p>`;
     tick(); return;
   }
   if (s.phase === "answering") {
     if (you.answer !== undefined && you.answer !== null) {
-      const shown = s.quiz_type === "facts" ? esc(round.options[you.answer]) : esc(you.answer);
-      app.innerHTML = `<h1>Antwort gespeichert</h1><div class="${s.quiz_type === "facts" ? "big" : "year"}">${shown}</div>
+      const shown = isChoice(s) ? esc(round.options[you.answer]) : esc(you.answer);
+      app.innerHTML = `<h1>Antwort gespeichert</h1><div class="${s.quiz_type === "year_guess" ? "year" : "big"}">${shown}</div>
         <div class="count" id="count"></div><p>Warte auf die anderen …</p>`;
       tick(); return;
     }
-    if (s.quiz_type === "facts") renderQuestion(app, round); else renderYearPicker(app);
+    if (isChoice(s)) renderQuestion(app, round, s);
+    else if (s.quiz_type === "lyrics") renderLyrics(app, round);
+    else renderYearPicker(app);
     tick(); return;
   }
   if (s.phase === "reveal" && round) {
     const pts = you.points || 0;
     let detail = "";
-    if (s.quiz_type === "facts") {
+    if (isChoice(s)) {
       detail = `<p><b>${esc(round.question)}</b></p><div class="opts">${round.options.map((o, i) => {
         const cls = o === round.correct_option ? "right" : (i === you.answer ? "wrong" : "");
         return `<button class="${cls}" disabled>${esc(o)}</button>`; }).join("")}</div><p>${esc(round.explanation || "")}</p>`;
+    } else if (s.quiz_type === "lyrics") {
+      detail = `<p>Der Text war: <b>${esc(round.lyric_answer)}</b></p>${you.answer ? `<p>Du hattest: ${esc(you.answer)}</p>` : ""}`;
     } else {
       detail = `<p>Richtig war <b>${esc(round.year)}</b>${you.answer ? `, du hattest ${esc(you.answer)}` : ""}.</p>`;
     }
@@ -123,13 +140,38 @@ function render() {
   if (s.phase === "finished") {
     const ranked = [...s.players].sort((a, b) => b.score - a.score);
     const place = ranked.findIndex((p) => p.name === you.name) + 1;
-    app.innerHTML = `<h1>Platz ${place} von ${ranked.length}</h1>
+    const teams = s.teams && s.teams.length ? [...s.teams].sort((a, b) => b.score - a.score) : [];
+    app.innerHTML = teams.length
+      ? `<h1>${teams.length > 1 && teams[0].score === teams[1].score ? "Unentschieden!" : `Team ${esc(teams[0].name)} gewinnt!`}</h1>${teams.map((t, i) => `<div class="row"><span style="color:${esc(t.color)}">${i + 1}. Team ${esc(t.name)}</span><b>${t.score}</b></div>`).join("")}<p style="margin-top:10px">Du: Platz ${place} von ${ranked.length}, ${you.score} Punkte</p>`
+      : `<h1>Platz ${place} von ${ranked.length}</h1>
       ${ranked.map((p, i) => `<div class="row"><span>${i + 1}. ${esc(p.name)}</span><b>${p.score}</b></div>`).join("")}`;
   }
 }
 
-function renderQuestion(app, round) {
-  app.innerHTML = `<div class="count" id="count"></div><h1 style="font-size:22px">${esc(round.question)}</h1>
+function teamPicker(s, selected) {
+  if (!s.teams || !s.teams.length) return "";
+  return `<div class="teams">${s.teams.map((t) => `<button data-team="${t.index}" class="${t.index === selected ? "sel" : ""}" style="--c:${esc(t.color)}">${esc(t.name)}<small>${t.members.length}</small></button>`).join("")}</div>`;
+}
+
+function bindTeams(app, onPick) {
+  app.querySelectorAll("[data-team]").forEach((b) => { b.onclick = () => onPick(Number(b.dataset.team)); });
+}
+
+function renderLyrics(app, round) {
+  app.innerHTML = `<div class="count" id="count"></div><h1 style="font-size:22px">Wie geht es weiter?</h1>
+    <p>… ${esc(round.lead_in)}</p>
+    <input id="words" placeholder="${round.answer_words} Wörter" autocomplete="off" autocapitalize="off" value="${esc(typed)}">
+    <button id="send">Abgeben</button>`;
+  $("words").oninput = (e) => { typed = e.target.value; };
+  $("words").onkeydown = (e) => { if (e.key === "Enter") send(typed); };
+  $("send").onclick = () => send(typed);
+}
+
+function renderQuestion(app, round, s) {
+  let hint = "";
+  if (round.stage) hint = `<p>Stufe ${round.stage.index + 1} von ${round.stage.count} · jetzt ${round.stage.points} Punkte</p>`;
+  if (round.effect) hint = `<p>Effekt: ${esc(round.effect)}</p>`;
+  app.innerHTML = `<div class="count" id="count"></div>${hint}<h1 style="font-size:22px">${esc(round.question)}</h1>
     <div class="opts">${round.options.map((o, i) => `<button data-i="${i}">${esc(o)}</button>`).join("")}</div>`;
   app.querySelectorAll(".opts button").forEach((b) => { b.onclick = () => send(Number(b.dataset.i)); });
 }
@@ -159,7 +201,7 @@ async function join() {
   const name = $("name").value.trim();
   if (!name) return;
   try {
-    const data = await post("play/join", { name, token });
+    const data = await post("play/join", { name, token, team: pickTeam });
     token = data.token; localStorage.setItem(KEY, token); $("err").textContent = "";
     connect();
   } catch (e) { $("err").textContent = e.message; }
@@ -176,7 +218,7 @@ async function send(value) {
 function tick() {
   const el = $("count"); const round = state.current_round;
   if (!el || !round) return;
-  const target = state.phase === "listening" ? round.listen_until : round.deadline;
+  const target = state.phase === "listening" ? round.listen_until : (round.stage ? round.stage.until : round.deadline);
   el.textContent = target ? Math.max(0, Math.ceil(target - now())) : "";
 }
 setInterval(tick, 250);

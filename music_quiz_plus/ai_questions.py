@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 MIN_CONFIDENCE: Final = 0.75
+MIN_COVER_CONFIDENCE: Final = 0.85
 MAX_QUESTION_LENGTH: Final = 220
 MAX_OPTION_LENGTH: Final = 90
 MAX_EXPLANATION_LENGTH: Final = 400
@@ -170,3 +171,130 @@ def _text(data: dict[str, Any], key: str, max_length: int) -> str:
 def _normalize(text: str) -> str:
     """Return text for comparing options: lower case, without spaces and punctuation."""
     return re.sub(r"\W+", "", text.casefold())
+
+
+@dataclass(frozen=True)
+class CoverInfo:
+    """Whether a song is a cover version, and of whom."""
+
+    original_artist: str
+    original_year: int | None = None
+
+
+def build_cover_prompt(songs: list[SongFacts]) -> str:
+    """Return the prompt asking which of the songs are cover versions, and of whom."""
+    listing = "\n".join(
+        f"{i}: {s.artist} – {s.title}" + (f" ({s.year})" if s.year else "")
+        for i, s in enumerate(songs)
+    )
+    return (
+        "Welche dieser Songs sind Coverversionen eines bekannten älteren Songs eines anderen "
+        "Künstlers? Nimm nur Fälle, bei denen du dir sicher bist.\n\n"
+        f"{listing}\n\n"
+        "Antworte nur mit JSON, ohne weiteren Text:\n"
+        '{"covers": [{"n": 0, "original_artist": "...", "original_year": 0, '
+        '"confidence": 0.0}]}\n'
+        "confidence: wie sicher du bist, von 0 bis 1."
+    )
+
+
+def parse_cover(
+    response: str, songs: list[SongFacts], *, min_confidence: float = MIN_COVER_CONFIDENCE
+) -> dict[int, CoverInfo]:
+    """
+    Return the sure cover versions in a model's response, by the number of the song.
+
+    :param response: The text the model answered with.
+    :param songs: The songs that were asked about, in the order of the prompt.
+    :param min_confidence: The least confidence a cover needs.
+    :raises ValueError: When the response breaks the format.
+    """
+    data = _load_json(response)
+    entries = data.get("covers")
+    if not isinstance(entries, list):
+        raise ValueError("covers is not a list")
+    result: dict[int, CoverInfo] = {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        number, original = entry.get("n"), entry.get("original_artist")
+        confidence = entry.get("confidence")
+        if not isinstance(number, int) or not 0 <= number < len(songs):
+            continue
+        if not isinstance(confidence, int | float) or confidence < min_confidence:
+            continue
+        if not isinstance(original, str) or not original.strip():
+            continue
+        if len(original) > MAX_OPTION_LENGTH:
+            continue
+        if _normalize(original) == _normalize(songs[number].artist):
+            continue
+        year = entry.get("original_year")
+        result[number] = CoverInfo(
+            original_artist=original.strip(),
+            original_year=year if isinstance(year, int) and 1900 <= year <= 2100 else None,
+        )
+    return result
+
+
+def build_one_hit_prompt(songs: list[SongFacts]) -> str:
+    """Return the prompt asking which of the songs are hits of one-hit wonders."""
+    listing = "\n".join(f"{i}: {s.artist} – {s.title}" for i, s in enumerate(songs))
+    return (
+        "Welche dieser Songs sind der einzige große Hit ihres Künstlers (One-Hit-Wonder)? "
+        "Nimm nur Fälle, bei denen du dir sicher bist.\n\n"
+        f"{listing}\n\n"
+        'Antworte nur mit JSON, ohne weiteren Text: {"one_hit_wonders": [Nummern]}'
+    )
+
+
+def parse_one_hit(response: str, count: int) -> list[int]:
+    """Return the numbers of the one-hit wonders in a model's response."""
+    data = _load_json(response)
+    numbers = data.get("one_hit_wonders")
+    if not isinstance(numbers, list):
+        raise ValueError("one_hit_wonders is not a list")
+    return sorted({n for n in numbers if isinstance(n, int) and 0 <= n < count})
+
+
+def choice_question(
+    question: str,
+    correct: str,
+    candidates: list[str],
+    *,
+    rng: random.Random | None = None,
+    explanation: str = "",
+    option_count: int = 4,
+) -> BackgroundQuestion | None:
+    """
+    Return a multiple-choice question from a right answer and candidates for wrong ones.
+
+    :param question: The question.
+    :param correct: The right answer.
+    :param candidates: Possible wrong answers; duplicates and the right one are left out.
+    :param rng: Random source for the wrong answers and the order.
+    :param explanation: Shown at the reveal.
+    :param option_count: How many options, the right one included.
+    """
+    rng = rng or random.Random()
+    seen = {_normalize(correct)}
+    wrong: list[str] = []
+    pool = list(candidates)
+    rng.shuffle(pool)
+    for candidate in pool:
+        key = _normalize(candidate)
+        if candidate and key and key not in seen:
+            seen.add(key)
+            wrong.append(candidate)
+        if len(wrong) == option_count - 1:
+            break
+    if not wrong:
+        return None
+    options = [correct, *wrong]
+    rng.shuffle(options)
+    return BackgroundQuestion(
+        question=question,
+        options=tuple(options),
+        correct_index=options.index(correct),
+        explanation=explanation,
+    )

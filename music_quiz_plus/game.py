@@ -1,12 +1,22 @@
 """
 The game engine of Musikquiz Plus: its own quiz next to the built-in Music Quiz.
 
-Two modes:
+Game modes:
 
 - **Jahr raten** (``year_guess``): a song plays from a recognisable part, every player picks
   its release year on the phone, the points go by how far off the guess is.
 - **Hintergrundfragen** (``facts``): a song plays for a while, then an AI written question
   about the song or its artist shows up with four options.
+- **Wer singt das?** (``who_sings``): a cover version plays, the players pick the artist of the
+  original. The AI finds the covers among the songs of the sources.
+- **Intro-Blitz** (``intro_blitz``): first 2, then 5, then 10 seconds of the start of a song.
+  Who picks the right song earlier gets more points.
+- **Verfremdet** (``effects``): the song plays backwards, faster, as Mickey Mouse or only its
+  bass, the players pick the song.
+- **Lyrics ergänzen** (``lyrics``): the music stops in the middle of a line, the players type
+  the words that come next.
+
+Every mode can be played in teams: the points of the members add up to the team's score.
 
 The engine talks to Music Assistant only through a ``Backend``, so it can be tested with a fake
 one. ``on_change`` is called after every change of the state, e.g. to push it to the screens.
@@ -16,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import itertools
 import logging
 import random
 import secrets
@@ -25,7 +36,18 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Final, Protocol
 
-from .ai_questions import BackgroundQuestion, SongFacts, build_prompt, parse_question
+from .ai_questions import (
+    BackgroundQuestion,
+    CoverInfo,
+    SongFacts,
+    build_cover_prompt,
+    build_prompt,
+    choice_question,
+    parse_cover,
+    parse_question,
+)
+from .effects import DEFAULT_EFFECTS, EFFECTS, Effect, clip_filters
+from .lyrics import LyricTask, lyric_points, parse_lrc, pick_task
 from .scoring import question_points, year_points
 from .snippet import SnippetMode
 
@@ -33,10 +55,27 @@ LOGGER = logging.getLogger(__name__)
 
 MAX_PLAYERS: Final = 30
 MAX_NAME_LENGTH: Final = 20
+MAX_TEXT_ANSWER: Final = 120
 MIN_YEAR: Final = 1900
 AI_ATTEMPTS_PER_SONG: Final = 2
-# how many songs more than rounds are tried, for songs the AI has no sure question for
+# how many songs more than rounds are tried, for songs that do not fit the mode
 SPARE_SONG_FACTOR: Final = 3
+# songs per AI request when looking for cover versions
+COVER_BATCH: Final = 25
+# Intro-Blitz: seconds of the song per stage, points for a right answer in it, pause after it
+INTRO_STAGES: Final = (2, 5, 10)
+INTRO_POINTS: Final = (10, 6, 3)
+INTRO_GAP: Final = 4.0
+# seconds the clip of a round plays longer than the answering time, for slow players
+CLIP_SLACK: Final = 10.0
+# seconds a player needs to start a clip, added to the listening time of 'Lyrics ergänzen'
+START_DELAY: Final = 1.5
+TEAMS: Final = (
+    ("Rot", "#ef4444"),
+    ("Blau", "#3b82f6"),
+    ("Grün", "#22c55e"),
+    ("Gelb", "#eab308"),
+)
 
 
 class GameMode(StrEnum):
@@ -44,13 +83,33 @@ class GameMode(StrEnum):
 
     YEAR_GUESS = "year_guess"
     FACTS = "facts"
+    WHO_SINGS = "who_sings"
+    INTRO = "intro_blitz"
+    EFFECTS = "effects"
+    LYRICS = "lyrics"
+
+
+MODE_LABELS: Final = {
+    GameMode.YEAR_GUESS: "Jahr raten",
+    GameMode.FACTS: "Hintergrundfragen",
+    GameMode.WHO_SINGS: "Wer singt das?",
+    GameMode.INTRO: "Intro-Blitz",
+    GameMode.EFFECTS: "Verfremdet",
+    GameMode.LYRICS: "Lyrics ergänzen",
+}
+# modes with four options to pick from
+CHOICE_MODES: Final = frozenset(
+    {GameMode.FACTS, GameMode.WHO_SINGS, GameMode.INTRO, GameMode.EFFECTS}
+)
+# modes that need the AI engine
+AI_MODES: Final = frozenset({GameMode.FACTS, GameMode.WHO_SINGS})
 
 
 class Phase(StrEnum):
     """Where the game is."""
 
     LOBBY = "lobby"
-    LISTENING = "listening"  # facts: the song plays, the question is not shown yet
+    LISTENING = "listening"  # the song plays, the question is not shown yet
     ANSWERING = "answering"
     REVEAL = "reveal"
     FINISHED = "finished"
@@ -78,6 +137,15 @@ class TrackInfo:
         return f"{self.title} – {self.artist}" if self.artist else self.title
 
 
+@dataclass(frozen=True)
+class Clip:
+    """A part of a song as the players hear it."""
+
+    start: float
+    duration: float | None
+    filters: tuple[str, ...] = ()
+
+
 @dataclass
 class GameConfig:
     """The settings of one game, as the host chose them."""
@@ -92,6 +160,8 @@ class GameConfig:
     snippet_mode: SnippetMode = SnippetMode.SMART
     auto_advance_seconds: int = 15
     language: str = "Deutsch"
+    teams: int = 0
+    effects: tuple[str, ...] = DEFAULT_EFFECTS
 
     def validate(self) -> None:
         """Raise GameError for settings out of range."""
@@ -107,6 +177,21 @@ class GameConfig:
             raise GameError("Die Hörzeit muss zwischen 5 und 90 Sekunden liegen.")
         if not 0 <= self.auto_advance_seconds <= 120:
             raise GameError("Das automatische Weiter muss zwischen 0 und 120 Sekunden liegen.")
+        if self.teams not in (0, 2, 3, 4):
+            raise GameError("Es gehen 2, 3 oder 4 Teams.")
+        if self.mode == GameMode.EFFECTS:
+            self.effects = tuple(key for key in self.effects if key in EFFECTS)
+            if not self.effects:
+                raise GameError("Bitte mindestens einen Effekt wählen.")
+
+
+@dataclass
+class Answer:
+    """A player's answer in a round."""
+
+    value: int | str
+    at: float
+    stage: int = 0
 
 
 @dataclass
@@ -116,11 +201,14 @@ class Round:
     track: TrackInfo
     start_position: float = 0.0
     question: BackgroundQuestion | None = None
+    effect: Effect | None = None
+    lyric: LyricTask | None = None
+    stage: int = 0
+    stage_until: float | None = None
     started_at: float | None = None
     listen_until: float | None = None
     deadline: float | None = None
-    # player token -> (answer, answered at)
-    answers: dict[str, tuple[int, float]] = field(default_factory=dict)
+    answers: dict[str, Answer] = field(default_factory=dict)
     points: dict[str, int] = field(default_factory=dict)
 
 
@@ -132,6 +220,7 @@ class Player:
     name: str
     joined_at: float
     score: int = 0
+    team: int | None = None
 
 
 class Backend(Protocol):
@@ -143,14 +232,23 @@ class Backend(Protocol):
     async def snippet_start(self, track: TrackInfo, window: float, mode: SnippetMode) -> float:
         """Return where a round starts playing the song."""
 
+    async def play_clip(self, player_id: str, track: TrackInfo, clip: Clip) -> None:
+        """Play a part of the song, without its title showing on the player."""
+
+    async def prepare_clip(self, track: TrackInfo, clip: Clip) -> None:
+        """Make a clip ready ahead of its round, so it starts without delay."""
+
     async def play(self, player_id: str, track: TrackInfo, start_position: float) -> None:
-        """Play the song on the player from the position."""
+        """Play the song itself on the player from the position."""
 
     async def stop(self, player_id: str) -> None:
         """Stop the player."""
 
     async def ai_query(self, prompt: str) -> str:
         """Return the answer of the AI engine."""
+
+    async def get_lyrics(self, track: TrackInfo) -> str | None:
+        """Return the synced lyrics (LRC) of the song, None without."""
 
 
 @dataclass
@@ -193,9 +291,11 @@ class QuizEngine:
         self.game: Game | None = None
         self._prepare_task: asyncio.Task[None] | None = None
         self._timer: asyncio.Task[None] | None = None
+        self._background: set[asyncio.Task[None]] = set()
         self._lock = asyncio.Lock()
-        # questions already written for a song in this server run
+        # what the AI said about a song in this server run
         self._question_cache: dict[str, BackgroundQuestion] = {}
+        self._cover_cache: dict[str, CoverInfo | None] = {}
 
     # ---- host ----
 
@@ -230,6 +330,16 @@ class QuizEngine:
             raise GameError("Erst die Runde auflösen.")
         await self._advance()
 
+    async def proceed(self) -> None:
+        """Do the next step, whatever it is: for a single button, such as on a speaker."""
+        game = self._require_game()
+        if game.phase == Phase.LOBBY:
+            await self.start()
+        elif game.phase in (Phase.LISTENING, Phase.ANSWERING):
+            await self.reveal()
+        elif game.phase == Phase.REVEAL:
+            await self.next()
+
     async def end(self) -> None:
         """End the game and stop the music."""
         self._cancel_timer()
@@ -244,15 +354,21 @@ class QuizEngine:
 
     # ---- players ----
 
-    def join(self, name: str, token: str | None = None) -> str:
+    def join(self, name: str, token: str | None = None, team: int | None = None) -> str:
         """
         Add a player, or welcome back one with a token; return the player's token.
 
         :param name: The name the player chose.
         :param token: The token of a player that joined before, e.g. after a reload.
+        :param team: The team the player chose, None to join the smallest one.
         """
         game = self._require_game()
         if token and token in game.players:
+            player = game.players[token]
+            if team is not None and game.config.teams and 0 <= team < game.config.teams:
+                if game.phase == Phase.LOBBY and player.team != team:
+                    player.team = team
+                    self._changed()
             return token
         name = " ".join(name.split())[:MAX_NAME_LENGTH]
         if not name:
@@ -262,16 +378,18 @@ class QuizEngine:
         if len(game.players) >= MAX_PLAYERS:
             raise GameError("Das Spiel ist voll.")
         token = secrets.token_urlsafe(16)
-        game.players[token] = Player(token=token, name=name, joined_at=self._clock())
+        game.players[token] = Player(
+            token=token, name=name, joined_at=self._clock(), team=self._team_for(game, team)
+        )
         self._changed()
         return token
 
-    async def answer(self, token: str, value: int) -> None:
+    async def answer(self, token: str, value: Any) -> None:
         """
-        Take the answer of a player: a year, or the index of an option.
+        Take the answer of a player: a year, the index of an option, or the typed words.
 
         :param token: The player's token.
-        :param value: The guessed year, or the index of the chosen option.
+        :param value: The guessed year, the index of the chosen option, or the words.
         """
         game = self._require_game()
         if token not in game.players:
@@ -281,12 +399,23 @@ class QuizEngine:
         game_round = game.rounds[game.current]
         if token in game_round.answers:
             raise GameError("Du hast schon geantwortet.")
-        if game.config.mode == GameMode.YEAR_GUESS:
-            if not MIN_YEAR <= value <= time.gmtime().tm_year:
-                raise GameError("Bitte ein gültiges Jahr wählen.")
-        elif game_round.question is None or not 0 <= value < len(game_round.question.options):
-            raise GameError("Bitte eine der Antworten wählen.")
-        game_round.answers[token] = (value, self._clock())
+        mode = game.config.mode
+        checked: int | str
+        if mode == GameMode.LYRICS:
+            checked = " ".join(str(value or "").split())[:MAX_TEXT_ANSWER]
+            if not checked:
+                raise GameError("Bitte die Worte eintippen.")
+        else:
+            try:
+                checked = int(value)
+            except (TypeError, ValueError) as err:
+                raise GameError("Ungültige Antwort.") from err
+            if mode == GameMode.YEAR_GUESS:
+                if not MIN_YEAR <= checked <= time.gmtime().tm_year:
+                    raise GameError("Bitte ein gültiges Jahr wählen.")
+            elif game_round.question is None or not 0 <= checked < len(game_round.question.options):
+                raise GameError("Bitte eine der Antworten wählen.")
+        game_round.answers[token] = Answer(checked, self._clock(), game_round.stage)
         self._changed()
         if len(game_round.answers) >= len(game.players):
             await self._reveal()
@@ -307,6 +436,8 @@ class QuizEngine:
                 "score": player.score,
                 "answered": bool(game_round and player.token in game_round.answers),
             }
+            if player.team is not None:
+                entry["team"] = player.team
             if revealed and game_round is not None and game.phase == Phase.REVEAL:
                 entry["points"] = game_round.points.get(player.token, 0)
                 entry["correct"] = entry["points"] > 0
@@ -316,11 +447,13 @@ class QuizEngine:
             "phase": game.phase.value,
             "name": game.config.name,
             "quiz_type": game.config.mode.value,
+            "mode_label": MODE_LABELS[game.config.mode],
             "round_count": self._round_target(game),
             "prepared": len(game.rounds),
             "preparing": game.preparing,
             "error": game.error,
             "players": players,
+            "teams": self._team_state(game),
             "current_round": self._public_round(game, game_round, revealed),
         }
         if join_url:
@@ -336,16 +469,16 @@ class QuizEngine:
             return state
         player = game.players[token]
         game_round = game.rounds[game.current] if game.current is not None else None
-        you: dict[str, Any] = {"name": player.name, "score": player.score}
+        you: dict[str, Any] = {"name": player.name, "score": player.score, "team": player.team}
         if game_round is not None and token in game_round.answers:
-            you["answer"] = game_round.answers[token][0]
+            you["answer"] = game_round.answers[token].value
         if game_round is not None and game.phase == Phase.REVEAL:
             you["points"] = game_round.points.get(token, 0)
         state["you"] = you
         return state
 
     def host_state(self, join_url: str | None = None) -> dict[str, Any] | None:
-        """Return the state for the host, with the upcoming song and the settings."""
+        """Return the state for the host, with the settings."""
         state = self.public_state(join_url)
         game = self.game
         if state is None or game is None:
@@ -358,11 +491,39 @@ class QuizEngine:
             "snippet_mode": game.config.snippet_mode.value,
             "auto_advance_seconds": game.config.auto_advance_seconds,
             "player_id": game.config.player_id,
+            "teams": game.config.teams,
         }
         state["auto_advance_at"] = game.auto_advance_at
         return state
 
-    # ---- internals ----
+    # ---- internals: states ----
+
+    def _team_for(self, game: Game, wanted: int | None) -> int | None:
+        """Return the team of a new player: the chosen one, else the smallest."""
+        count = game.config.teams
+        if not count:
+            return None
+        if wanted is not None and 0 <= wanted < count:
+            return wanted
+        sizes = [sum(1 for p in game.players.values() if p.team == i) for i in range(count)]
+        return sizes.index(min(sizes))
+
+    def _team_state(self, game: Game) -> list[dict[str, Any]]:
+        """Return the teams with their scores, empty without teams."""
+        teams = []
+        for index in range(game.config.teams):
+            name, color = TEAMS[index]
+            members = [p for p in game.players.values() if p.team == index]
+            teams.append(
+                {
+                    "index": index,
+                    "name": name,
+                    "color": color,
+                    "score": sum(p.score for p in members),
+                    "members": [p.name for p in sorted(members, key=lambda p: p.joined_at)],
+                }
+            )
+        return teams
 
     def _public_round(
         self, game: Game, game_round: Round | None, revealed: bool
@@ -370,6 +531,7 @@ class QuizEngine:
         """Return the round as every screen may see it."""
         if game_round is None or game.current is None:
             return None
+        mode = game.config.mode
         state: dict[str, Any] = {
             "round_index": game.current,
             "started_at": game_round.listen_until or game_round.started_at,
@@ -382,6 +544,20 @@ class QuizEngine:
         if question is not None and game.phase != Phase.LISTENING:
             state["question"] = question.question
             state["options"] = list(question.options)
+        if mode == GameMode.INTRO:
+            stage = min(game_round.stage, len(INTRO_STAGES) - 1)
+            state["stage"] = {
+                "index": stage,
+                "count": len(INTRO_STAGES),
+                "seconds": INTRO_STAGES[stage],
+                "points": INTRO_POINTS[stage],
+                "until": game_round.stage_until,
+            }
+        if game_round.effect is not None:
+            state["effect"] = game_round.effect.label
+        if game_round.lyric is not None and game.phase != Phase.LISTENING:
+            state["lead_in"] = game_round.lyric.lead_in
+            state["answer_words"] = len(game_round.lyric.answer.split())
         if not revealed:
             return state
         track = game_round.track
@@ -389,18 +565,22 @@ class QuizEngine:
         state["image_url"] = track.image_url
         state["year"] = track.year
         names = {p.token: p.name for p in game.players.values()}
-        if game.config.mode == GameMode.YEAR_GUESS:
-            state["guesses"] = sorted(
-                (
-                    {
-                        "name": names.get(token, "?"),
-                        "year": value,
-                        "points": game_round.points.get(token, 0),
-                    }
-                    for token, (value, _at) in game_round.answers.items()
-                ),
-                key=lambda guess: guess["year"],
-            )
+        if mode in (GameMode.YEAR_GUESS, GameMode.LYRICS):
+            guesses = [
+                {
+                    "name": names.get(token, "?"),
+                    "points": game_round.points.get(token, 0),
+                    ("year" if mode == GameMode.YEAR_GUESS else "text"): answer.value,
+                }
+                for token, answer in game_round.answers.items()
+            ]
+            if mode == GameMode.YEAR_GUESS:
+                guesses.sort(key=lambda guess: guess["year"])
+            else:
+                guesses.sort(key=lambda guess: -guess["points"])
+            state["guesses"] = guesses
+        if game_round.lyric is not None:
+            state["lyric_answer"] = game_round.lyric.answer
         if question is not None:
             state["correct_option"] = question.options[question.correct_index]
             state["explanation"] = question.explanation
@@ -416,8 +596,10 @@ class QuizEngine:
             return game.config.round_count
         return len(game.rounds)
 
+    # ---- internals: preparing ----
+
     async def _prepare_rounds(self, game: Game) -> None:
-        """Pick the songs, write the questions and choose the starts, one round at a time."""
+        """Pick the songs and make each round ready, one round at a time."""
         config = game.config
         try:
             tracks = await self._backend.load_tracks(config.source_uris)
@@ -428,29 +610,15 @@ class QuizEngine:
                     "In den Quellen sind keine passenden Songs"
                     + (" mit Erscheinungsjahr." if config.mode == GameMode.YEAR_GUESS else ".")
                 )
+            if config.mode in (GameMode.INTRO, GameMode.EFFECTS) and len(tracks) < 2:
+                raise GameError("Für diesen Modus braucht es mindestens zwei Songs.")
             self._rng.shuffle(tracks)
-            window = config.answer_seconds + (
-                config.listen_seconds if config.mode == GameMode.FACTS else 0
-            )
-            candidates = tracks[: config.round_count * SPARE_SONG_FACTOR]
-            last_category: str | None = None
-            for track in candidates:
-                if len(game.rounds) >= config.round_count or self.game is not game:
-                    break
-                question = None
-                if config.mode == GameMode.FACTS:
-                    question = await self._write_question(track, config.language, last_category)
-                    if question is None:
-                        continue
-                    last_category = question.category
-                start = await self._backend.snippet_start(track, window, config.snippet_mode)
-                game.rounds.append(Round(track=track, start_position=start, question=question))
-                self._changed()
+            if config.mode == GameMode.WHO_SINGS:
+                await self._prepare_covers(game, tracks)
+            else:
+                await self._prepare_each(game, tracks)
             if not game.rounds:
-                raise GameError(
-                    "Die KI hat zu keinem Song eine sichere Frage gefunden. "
-                    "Probier bekanntere Songs oder prüfe die KI-Einstellung."
-                )
+                raise GameError(self._no_round_message(config.mode))
         except GameError as err:
             game.error = str(err)
         except asyncio.CancelledError:
@@ -462,6 +630,127 @@ class QuizEngine:
             game.preparing = False
             if self.game is game:
                 self._changed()
+
+    @staticmethod
+    def _no_round_message(mode: GameMode) -> str:
+        """Return why a game got no round at all."""
+        if mode == GameMode.FACTS:
+            return (
+                "Die KI hat zu keinem Song eine sichere Frage gefunden. "
+                "Probier bekanntere Songs oder prüfe die KI-Einstellung."
+            )
+        if mode == GameMode.WHO_SINGS:
+            return (
+                "In den Quellen hat die KI keine sichere Coverversion gefunden. "
+                "Nimm z. B. eine Playlist mit Coversongs."
+            )
+        if mode == GameMode.LYRICS:
+            return (
+                "Zu keinem Song gibt es synchronisierte Liedtexte. Prüfe, ob in Music "
+                "Assistant ein Lyrics-Anbieter (z. B. LRCLIB) aktiv ist."
+            )
+        return "Es ließ sich keine Runde vorbereiten."
+
+    async def _prepare_each(self, game: Game, tracks: list[TrackInfo]) -> None:
+        """Make rounds of the songs one by one, skipping songs that do not fit the mode."""
+        config = game.config
+        effects = itertools.cycle(self._rng.sample(config.effects, len(config.effects)))
+        last_category: str | None = None
+        for track in tracks[: config.round_count * SPARE_SONG_FACTOR]:
+            if len(game.rounds) >= config.round_count or self.game is not game:
+                break
+            game_round = Round(track=track)
+            if config.mode == GameMode.FACTS:
+                question = await self._write_question(track, config.language, last_category)
+                if question is None:
+                    continue
+                last_category = question.category
+                game_round.question = question
+            elif config.mode in (GameMode.INTRO, GameMode.EFFECTS):
+                game_round.question = choice_question(
+                    "Welcher Song ist das?",
+                    track.label,
+                    [t.label for t in tracks if t.uri != track.uri],
+                    rng=self._rng,
+                )
+                if game_round.question is None:
+                    continue
+                if config.mode == GameMode.EFFECTS:
+                    game_round.effect = EFFECTS[next(effects)]
+            elif config.mode == GameMode.LYRICS:
+                game_round.lyric = await self._lyric_task(track)
+                if game_round.lyric is None:
+                    continue
+                game_round.start_position = game_round.lyric.clip_start
+            if config.mode not in (GameMode.INTRO, GameMode.LYRICS):
+                game_round.start_position = await self._backend.snippet_start(
+                    track, self._window(config), config.snippet_mode
+                )
+            game.rounds.append(game_round)
+            self._changed()
+
+    async def _prepare_covers(self, game: Game, tracks: list[TrackInfo]) -> None:
+        """Make rounds of the songs the AI knows as cover versions."""
+        config = game.config
+        artists = sorted({t.artist for t in tracks if t.artist})
+        for offset in range(0, len(tracks), COVER_BATCH):
+            if len(game.rounds) >= config.round_count or self.game is not game:
+                break
+            batch = tracks[offset : offset + COVER_BATCH]
+            covers = await self._find_covers(batch)
+            for track in batch:
+                cover = covers.get(track.uri)
+                if cover is None or len(game.rounds) >= config.round_count:
+                    continue
+                explanation = f"Original: {cover.original_artist}" + (
+                    f" ({cover.original_year})" if cover.original_year else ""
+                )
+                question = choice_question(
+                    "Wer hat das Original gesungen?",
+                    cover.original_artist,
+                    [track.artist, *(a for a in artists if a != track.artist)],
+                    rng=self._rng,
+                    explanation=f"{explanation}. Hier gehört: {track.artist}.",
+                )
+                if question is None:
+                    continue
+                start = await self._backend.snippet_start(
+                    track, self._window(config), config.snippet_mode
+                )
+                game.rounds.append(Round(track=track, start_position=start, question=question))
+                self._changed()
+
+    async def _find_covers(self, tracks: list[TrackInfo]) -> dict[str, CoverInfo]:
+        """Return the cover versions among songs, by uri, asking the AI only once per song."""
+        unknown = [t for t in tracks if t.uri not in self._cover_cache]
+        if unknown:
+            songs = [SongFacts(title=t.title, artist=t.artist, year=t.year) for t in unknown]
+            try:
+                found = parse_cover(await self._backend.ai_query(build_cover_prompt(songs)), songs)
+            except Exception as err:  # a failure of the AI only drops these songs
+                LOGGER.debug("No covers found: %s", err)
+                found = {}
+            for index, track in enumerate(unknown):
+                self._cover_cache[track.uri] = found.get(index)
+        return {t.uri: cover for t in tracks if (cover := self._cover_cache.get(t.uri))}
+
+    async def _lyric_task(self, track: TrackInfo) -> LyricTask | None:
+        """Return where to stop a song for 'Lyrics ergänzen', None without synced lyrics."""
+        try:
+            lrc = await self._backend.get_lyrics(track)
+        except Exception as err:
+            LOGGER.debug("No lyrics for %s: %s", track.uri, err)
+            return None
+        if not lrc:
+            return None
+        return pick_task(parse_lrc(lrc), track.duration, self._rng)
+
+    @staticmethod
+    def _window(config: GameConfig) -> float:
+        """Return how long a round plays the song before the reveal."""
+        if config.mode == GameMode.FACTS:
+            return config.listen_seconds + config.answer_seconds
+        return config.answer_seconds
 
     async def _write_question(
         self, track: TrackInfo, language: str, avoid: str | None
@@ -485,6 +774,25 @@ class QuizEngine:
             return question
         return None
 
+    # ---- internals: playing ----
+
+    def _clip(self, config: GameConfig, game_round: Round) -> Clip:
+        """Return the clip a round plays while the players guess."""
+        mode = config.mode
+        if mode == GameMode.INTRO:
+            return Clip(0.0, float(INTRO_STAGES[min(game_round.stage, len(INTRO_STAGES) - 1)]))
+        if mode == GameMode.LYRICS and game_round.lyric is not None:
+            task = game_round.lyric
+            return Clip(task.clip_start, round(task.cut_at - task.clip_start, 2))
+        duration = self._window(config) + CLIP_SLACK
+        if game_round.effect is not None:
+            return Clip(
+                game_round.start_position,
+                duration * _tempo(game_round.effect),
+                tuple(clip_filters(None, game_round.effect)),
+            )
+        return Clip(game_round.start_position, duration)
+
     async def _start_round(self, index: int) -> None:
         """Play the song of a round and open it."""
         game = self._require_game()
@@ -492,25 +800,85 @@ class QuizEngine:
         game_round = game.rounds[index]
         game.current = index
         game.auto_advance_at = None
+        game.error = None
+        config = game.config
+        await self._play_clip(game, game_round)
+        now = self._clock()
+        game_round.started_at = now
+        if config.mode == GameMode.FACTS:
+            game_round.listen_until = now + config.listen_seconds
+            game_round.deadline = game_round.listen_until + config.answer_seconds
+            game.phase = Phase.LISTENING
+            self._set_timer(config.listen_seconds, self._open_question)
+        elif config.mode == GameMode.LYRICS:
+            clip = self._clip(config, game_round)
+            listen = (clip.duration or 0) + START_DELAY
+            game_round.listen_until = now + listen
+            game_round.deadline = game_round.listen_until + config.answer_seconds
+            game.phase = Phase.LISTENING
+            self._set_timer(listen, self._open_question)
+        elif config.mode == GameMode.INTRO:
+            game.phase = Phase.ANSWERING
+            self._schedule_stage(game_round, now)
+        else:
+            game_round.deadline = now + config.answer_seconds
+            game.phase = Phase.ANSWERING
+            self._set_timer(config.answer_seconds, self._reveal)
+        self._changed()
+        if index + 1 < len(game.rounds):
+            self._prepare_next(game, game.rounds[index + 1])
+
+    def _schedule_stage(self, game_round: Round, now: float) -> None:
+        """Set the end of the running stage of 'Intro-Blitz' and what follows it."""
+        seconds = INTRO_STAGES[game_round.stage] + INTRO_GAP
+        game_round.stage_until = now + seconds
+        game_round.deadline = now + sum(
+            stage + INTRO_GAP for stage in INTRO_STAGES[game_round.stage :]
+        )
+        last = game_round.stage >= len(INTRO_STAGES) - 1
+        self._set_timer(seconds, self._reveal if last else self._next_stage)
+
+    async def _next_stage(self) -> None:
+        """Play the next, longer part of the intro."""
+        game = self.game
+        if game is None or game.current is None or game.phase != Phase.ANSWERING:
+            return
+        game_round = game.rounds[game.current]
+        game_round.stage += 1
+        await self._play_clip(game, game_round)
+        self._schedule_stage(game_round, self._clock())
+        self._changed()
+
+    async def _play_clip(self, game: Game, game_round: Round) -> None:
+        """Play the clip of a round; play the song itself when no clip can be made."""
+        config = game.config
+        clip = self._clip(config, game_round)
         try:
-            await self._backend.play(
-                game.config.player_id, game_round.track, game_round.start_position
-            )
+            await self._backend.play_clip(config.player_id, game_round.track, clip)
+            return
+        except Exception as err:
+            LOGGER.warning("Could not play a clip of %s: %s", game_round.track.uri, err)
+            if config.mode in (GameMode.INTRO, GameMode.EFFECTS, GameMode.LYRICS):
+                game.error = f"Abspielen fehlgeschlagen: {err}"
+                return
+        try:
+            await self._backend.play(config.player_id, game_round.track, clip.start)
         except Exception as err:
             LOGGER.warning("Could not play %s: %s", game_round.track.uri, err)
             game.error = f"Abspielen fehlgeschlagen: {err}"
-        now = self._clock()
-        game_round.started_at = now
-        if game.config.mode == GameMode.FACTS:
-            game_round.listen_until = now + game.config.listen_seconds
-            game_round.deadline = game_round.listen_until + game.config.answer_seconds
-            game.phase = Phase.LISTENING
-            self._set_timer(game.config.listen_seconds, self._open_question)
-        else:
-            game_round.deadline = now + game.config.answer_seconds
-            game.phase = Phase.ANSWERING
-            self._set_timer(game.config.answer_seconds, self._reveal)
-        self._changed()
+
+    def _prepare_next(self, game: Game, game_round: Round) -> None:
+        """Make the clip of the next round ready while this one runs."""
+
+        async def _prepare() -> None:
+            with contextlib.suppress(Exception):
+                await self._backend.prepare_clip(
+                    game_round.track, self._clip(game.config, game_round)
+                )
+
+        task = asyncio.create_task(_prepare())
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
 
     async def _open_question(self) -> None:
         """Show the question after the listening time."""
@@ -521,8 +889,35 @@ class QuizEngine:
         self._set_timer(game.config.answer_seconds, self._reveal)
         self._changed()
 
+    def _points(self, game: Game, game_round: Round, answer: Answer) -> int:
+        """Return the points of an answer."""
+        mode = game.config.mode
+        if mode == GameMode.YEAR_GUESS:
+            return year_points(int(answer.value), game_round.track.year or 0)
+        if mode == GameMode.LYRICS:
+            assert game_round.lyric is not None
+            return lyric_points(str(answer.value), game_round.lyric.answer)
+        assert game_round.question is not None
+        correct = answer.value == game_round.question.correct_index
+        if mode == GameMode.INTRO:
+            return INTRO_POINTS[min(answer.stage, len(INTRO_POINTS) - 1)] if correct else 0
+        opened = game_round.listen_until or game_round.started_at or answer.at
+        return question_points(correct, answer.at - opened, game.config.answer_seconds)
+
+    def _reveal_position(self, game: Game, game_round: Round) -> float:
+        """Return where the song itself plays on at the reveal."""
+        mode = game.config.mode
+        if mode == GameMode.INTRO:
+            return 0.0
+        if mode == GameMode.LYRICS and game_round.lyric is not None:
+            return max(game_round.lyric.cut_at - 1.0, 0.0)
+        if mode == GameMode.EFFECTS:
+            return game_round.start_position
+        elapsed = self._clock() - (game_round.started_at or self._clock())
+        return game_round.start_position + max(elapsed, 0.0)
+
     async def _reveal(self) -> None:
-        """Score the round and show the answer."""
+        """Score the round, show the answer and play the song itself."""
         async with self._lock:
             game = self.game
             if game is None or game.current is None:
@@ -531,16 +926,8 @@ class QuizEngine:
                 return
             self._cancel_timer()
             game_round = game.rounds[game.current]
-            for token, (value, at) in game_round.answers.items():
-                if game.config.mode == GameMode.YEAR_GUESS:
-                    points = year_points(value, game_round.track.year or 0)
-                else:
-                    assert game_round.question is not None
-                    points = question_points(
-                        value == game_round.question.correct_index,
-                        at - (game_round.listen_until or game_round.started_at or at),
-                        game.config.answer_seconds,
-                    )
+            for token, answer in game_round.answers.items():
+                points = self._points(game, game_round, answer)
                 game_round.points[token] = points
                 if (player := game.players.get(token)) is not None:
                     player.score += points
@@ -549,6 +936,14 @@ class QuizEngine:
                 game.auto_advance_at = self._clock() + game.config.auto_advance_seconds
                 self._set_timer(game.config.auto_advance_seconds, self._advance)
             self._changed()
+            try:
+                await self._backend.play(
+                    game.config.player_id,
+                    game_round.track,
+                    self._reveal_position(game, game_round),
+                )
+            except Exception as err:
+                LOGGER.warning("Could not play %s: %s", game_round.track.uri, err)
 
     async def _advance(self) -> None:
         """Start the next round, or finish after the last."""
@@ -599,3 +994,13 @@ class QuizEngine:
             self._on_change()
         except Exception:
             LOGGER.exception("Pushing the game state failed")
+
+
+def _tempo(effect: Effect) -> float:
+    """Return how much faster an effect plays the song, to fill the same time."""
+    for item in effect.filters:
+        if item.startswith("atempo="):
+            return float(item.removeprefix("atempo="))
+        if item.startswith("asetrate=") and "*" in item:
+            return float(item.rsplit("*", 1)[1])
+    return 1.0

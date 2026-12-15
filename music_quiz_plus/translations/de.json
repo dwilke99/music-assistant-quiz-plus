@@ -1,7 +1,7 @@
 {
   "manifest": {
     "name": "Musikquiz Plus",
-    "description": "Begleitbildschirm für den Fernseher, intelligente Songausschnitte und neue Spiele (Jahr raten, KI-Hintergrundfragen) für das Musikquiz."
+    "description": "Begleitbildschirm für den Fernseher, intelligente Songausschnitte und neue Spiele für das Musikquiz: Jahr raten, KI-Hintergrundfragen, Wer singt das?, Intro-Blitz, Verfremdet und Lyrics ergänzen, auch in Teams."
   },
   "config_entries": {
     "access_code": {
@@ -17,8 +17,16 @@
       "description": "Springt in jeder Runde des eingebauten Musikquiz an eine gut erkennbare Stelle des Songs (meist den ersten Refrain), gewählt aus der Audio-Analyse. Aus: Das eingebaute Quiz startet wie gewohnt am Anfang."
     },
     "ai_engine": {
-      "label": "KI für Hintergrundfragen",
-      "description": "Die KI, die die Fragen der Spielart „Hintergrundfragen“ schreibt."
+      "label": "KI",
+      "description": "Die KI für die Spielarten „Hintergrundfragen“ und „Wer singt das?“ und das Thema „One-Hit-Wonder“."
+    },
+    "ring_lights": {
+      "label": "Ringlichter (Home Assistant)",
+      "description": "Optional. Licht-Entitäten, z. B. die LED-Ringe der Echo Dots, durch Kommas getrennt. Sie zeigen die Spielphase: Blau Lobby, Lila Zuhören, Orange Antworten, Grün Auflösung. Braucht den Home-Assistant-Provider."
+    },
+    "button_entities": {
+      "label": "Knöpfe (Home Assistant)",
+      "description": "Optional. Entitäten, deren Zustandswechsel den nächsten Spielschritt auslöst (Start, Auflösen, Weiter), z. B. die Aktionstaste eines Echo Dot als event- oder binary_sensor-Entität."
     }
   },
   "page": {

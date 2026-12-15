@@ -17,11 +17,11 @@
   label { display:flex; flex-direction:column; gap:6px; font-size:15px; color:var(--muted); }
   input, select { font:inherit; font-size:16px; padding:10px; border-radius:10px; border:0; background:#0b0c18; color:var(--text); }
   .row { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:12px; }
-  .modes { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  .modes { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:10px; }
   .mode { background:rgba(255,255,255,.05); border-radius:12px; padding:12px; cursor:pointer; border:2px solid transparent; }
   .mode.sel { border-color:var(--accent); } .mode b { display:block; color:var(--text); font-size:17px; margin-bottom:4px; }
   .mode span { font-size:14px; color:var(--muted); }
-  .lists { max-height:260px; overflow:auto; display:flex; flex-direction:column; gap:4px; background:#0b0c18; border-radius:10px; padding:8px; }
+  .lists { max-height:220px; overflow:auto; display:flex; flex-direction:column; gap:4px; background:#0b0c18; border-radius:10px; padding:8px; }
   .lists label { flex-direction:row; align-items:center; gap:10px; color:var(--text); font-size:15px; }
   button { font:inherit; font-size:16px; font-weight:600; padding:12px 18px; border-radius:12px; border:0; background:var(--accent); color:#fff; cursor:pointer; }
   button.ghost { background:rgba(255,255,255,.08); } button.danger { background:var(--bad); }
@@ -49,6 +49,15 @@ const base = location.pathname.endsWith("/") ? location.pathname : location.path
 let options = null, host = null, mode = "year_guess", formReady = false;
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+const MODE_TEXT = {
+  year_guess: "Song hören und auf dem Handy das Erscheinungsjahr wählen. Punkte nach Abstand.",
+  facts: "Song hören, danach eine KI-Frage zu Song oder Künstler.",
+  who_sings: "Eine Coverversion läuft: Wer hat das Original gesungen? Die KI sucht die Covers aus den Quellen.",
+  intro_blitz: "2, dann 5, dann 10 Sekunden vom Songanfang. Wer früher richtig tippt, bekommt mehr Punkte.",
+  effects: "Der Song läuft rückwärts, schneller, als Mickymaus oder nur mit Bass. Welcher Song ist es?",
+  lyrics: "Die Musik stoppt mitten im Text, alle tippen die nächsten Worte. Braucht synchronisierte Lyrics (LRCLIB).",
+};
+const DEFAULT_EFFECTS = ["reverse", "fast", "chipmunk", "bass"];
 const PHASES = { lobby:"Lobby: Mitspieler treten bei", listening:"Song läuft, Frage kommt gleich", answering:"Runde läuft", reveal:"Auflösung", finished:"Spiel beendet" };
 
 async function api(path, body) {
@@ -65,22 +74,26 @@ function renderSetup() {
   if (formReady) return;
   if (!options) { el.innerHTML = `<p class="muted">Lade Player und Playlists …</p>`; return; }
   formReady = true;
+  const sourceList = (items, empty) => items.length ? items.map((p) => `<label><input type="checkbox" value="${esc(p.uri)}">${esc(p.name)}</label>`).join("") : `<span class='muted'>${empty}</span>`;
   el.innerHTML = `<h2>Neues Spiel</h2>
-    <div class="modes">
-      <div class="mode" data-mode="year_guess"><b>Jahr raten</b><span>Song hören und auf dem Handy das Erscheinungsjahr wählen. Punkte nach Abstand.</span></div>
-      <div class="mode" data-mode="facts"><b>Hintergrundfragen</b><span>Song hören, danach eine KI-Frage zu Song oder Künstler.${options.ai_available ? "" : " <b style='display:inline;color:var(--bad)'>Erst in den Plugin-Einstellungen eine KI wählen.</b>"}</span></div>
-    </div>
+    <div class="modes">${options.modes.map((m) => `<div class="mode" data-mode="${esc(m.key)}"><b>${esc(m.label)}</b><span>${esc(MODE_TEXT[m.key] || "")}${m.needs_ai && !options.ai_available ? " <b style='display:inline;color:var(--bad)'>Erst in den Plugin-Einstellungen eine KI wählen.</b>" : ""}</span></div>`).join("")}</div>
     <div class="row">
       <label>Name<input id="name" value="Musikquiz Plus" maxlength="40"></label>
       <label>Musik über<select id="player">${options.players.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join("")}</select></label>
+      <label>Teams<select id="teams"><option value="0">Jeder für sich</option><option value="2">2 Teams</option><option value="3">3 Teams</option><option value="4">4 Teams</option></select></label>
     </div>
-    <label>Playlists<div class="lists">${options.playlists.length ? options.playlists.map((p) => `<label><input type="checkbox" value="${esc(p.uri)}">${esc(p.name)}</label>`).join("") : "<span class='muted'>Keine Playlists in der Bibliothek.</span>"}</div></label>
+    <label id="effectsWrap">Effekte<div class="lists effects">${options.effects.map((e) => `<label><input type="checkbox" value="${esc(e.key)}" ${DEFAULT_EFFECTS.includes(e.key) ? "checked" : ""}>${esc(e.label)}</label>`).join("")}</div></label>
+    <div class="row">
+      <label>Playlists<div class="lists src">${sourceList(options.playlists, "Keine Playlists in der Bibliothek.")}</div></label>
+      <label>Themen<div class="lists src">${sourceList(options.themes, "")}</div></label>
+      <label>Genres<div class="lists src">${sourceList(options.genres || [], "Keine Genres in der Bibliothek.")}</div></label>
+    </div>
     <label>Weitere Quelle (optional, URI eines Albums, Künstlers oder einer Playlist)<input id="extra" placeholder="z. B. library://playlist/12"></label>
     <div class="row">
       <label>Runden<input id="rounds" type="number" min="1" max="50" value="10"></label>
       <label>Antwortzeit (s)<input id="answer" type="number" min="5" max="120" value="30"></label>
       <label id="listenWrap">Hörzeit vor der Frage (s)<input id="listen" type="number" min="5" max="90" value="20"></label>
-      <label>Startpunkt im Song<select id="snippet"><option value="smart">Intelligent (Refrain)</option><option value="middle">Mitte</option><option value="start">Anfang</option></select></label>
+      <label id="snippetWrap">Startpunkt im Song<select id="snippet"><option value="smart">Intelligent (Refrain)</option><option value="middle">Mitte</option><option value="start">Anfang</option></select></label>
       <label>Automatisch weiter nach (s, 0 = aus)<input id="auto" type="number" min="0" max="120" value="15"></label>
     </div>
     <div class="buttons"><button id="create">Spiel anlegen</button></div>`;
@@ -91,15 +104,20 @@ function renderSetup() {
 
 function markMode() {
   document.querySelectorAll(".mode").forEach((m) => m.classList.toggle("sel", m.dataset.mode === mode));
-  const wrap = $("listenWrap"); if (wrap) wrap.style.display = mode === "facts" ? "" : "none";
+  const show = (id, on) => { const el = $(id); if (el) el.style.display = on ? "" : "none"; };
+  show("listenWrap", mode === "facts");
+  show("effectsWrap", mode === "effects");
+  show("snippetWrap", !["intro_blitz", "lyrics"].includes(mode));
 }
 
 async function create() {
-  const sources = [...document.querySelectorAll(".lists input:checked")].map((i) => i.value);
+  const sources = [...document.querySelectorAll(".lists.src input:checked")].map((i) => i.value);
+  const effects = [...document.querySelectorAll(".lists.effects input:checked")].map((i) => i.value);
   const body = {
     mode, sources, extra_source: $("extra").value, name: $("name").value, player_id: $("player").value,
     round_count: Number($("rounds").value), answer_seconds: Number($("answer").value), listen_seconds: Number($("listen").value),
     snippet_mode: $("snippet").value, auto_advance_seconds: Number($("auto").value),
+    teams: Number($("teams").value), effects,
   };
   await act("create", body);
 }
@@ -121,11 +139,12 @@ function renderGame() {
   if (g.phase === "listening" || g.phase === "answering") buttons.push(`<button data-a="reveal">Jetzt auflösen</button>`);
   if (g.phase === "reveal") buttons.push(`<button data-a="next">${round && round.round_index + 1 >= g.round_count && !g.preparing ? "Zum Endstand" : "Nächste Runde"}</button>`);
   buttons.push(`<button class="${g.phase === "finished" ? "" : "danger"}" data-a="end">${g.phase === "finished" ? "Neues Spiel" : "Spiel beenden"}</button>`);
-  const reveal = g.phase === "reveal" && round ? `<div>Lösung: <b>${esc(round.answer_label)}</b>${round.year ? ` (${esc(round.year)})` : ""}${round.result ? ` · ${round.result.correct} von ${round.result.total} richtig` : ""}</div>` : "";
-  el.innerHTML = `<h2>${esc(g.name)} · ${g.quiz_type === "facts" ? "Hintergrundfragen" : "Jahr raten"}</h2>
+  const reveal = g.phase === "reveal" && round ? `<div>Lösung: <b>${esc(round.answer_label)}</b>${round.year ? ` (${esc(round.year)})` : ""}${round.correct_option && g.quiz_type === "who_sings" ? ` · Original: <b>${esc(round.correct_option)}</b>` : ""}${round.lyric_answer ? ` · Text: <b>${esc(round.lyric_answer)}</b>` : ""}${round.result ? ` · ${round.result.correct} von ${round.result.total} richtig` : ""}</div>` : "";
+  const teams = (g.teams || []).length ? `<div class="players">${g.teams.map((t) => `<span style="border:2px solid ${esc(t.color)}">${esc(t.name)} · ${t.score} · ${t.members.map(esc).join(", ") || "leer"}</span>`).join("")}</div>` : "";
+  el.innerHTML = `<h2>${esc(g.name)} · ${esc(g.mode_label || g.quiz_type)}</h2>
     <div class="status">${esc(PHASES[g.phase] || g.phase)} · ${roundText}</div>${reveal}
     ${g.error ? `<div class="err">${esc(g.error)}</div>` : ""}
-    <div class="players">${g.players.length ? g.players.map((p) => `<span>${esc(p.name)} · ${p.score}${p.answered && g.phase === "answering" ? " ✓" : ""}</span>`).join("") : "<span class='muted'>Noch keine Mitspieler</span>"}</div>
+    ${teams}<div class="players">${g.players.length ? g.players.map((p) => `<span>${esc(p.name)} · ${p.score}${p.answered && g.phase === "answering" ? " ✓" : ""}</span>`).join("") : "<span class='muted'>Noch keine Mitspieler</span>"}</div>
     <div class="buttons">${buttons.join("")}</div>`;
   el.querySelectorAll("[data-a]").forEach((b) => { b.onclick = () => act(b.dataset.a); });
 }

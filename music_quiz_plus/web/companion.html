@@ -56,6 +56,9 @@
   .podium .p2 { height: 26vh; } .podium .p3 { height: 20vh; opacity: .85; }
   .timeline { display: flex; gap: 1vw; flex-wrap: wrap; justify-content: center; font-size: 2.6vh; color: var(--muted); }
   .timeline span { background: rgba(255,255,255,.06); border-radius: 1vh; padding: .6vh 1vw; }
+  .teams { display: grid; grid-template-columns: 1fr 1fr; gap: 1vh; margin-bottom: 1.4vh; }
+  .teams div { display: flex; justify-content: space-between; border: .4vh solid; border-radius: 1.6vh; padding: 1vh 1vw; font-size: 3vh; }
+  .dot { width: 1.6vh; height: 1.6vh; border-radius: 50%; display: inline-block; margin-right: .8vw; flex: none; }
   .offline { position: fixed; right: 2vw; bottom: 2vh; font-size: 2.2vh; color: var(--bad); display: none; }
 </style>
 </head>
@@ -86,7 +89,7 @@ function apply(next) {
 function render() {
   const s = state;
   const round = s.current_round;
-  $("title").textContent = s.name || QUIZ_NAMES[s.quiz_type] || "Musikquiz";
+  $("title").textContent = s.name || modeName(s) || "Musikquiz";
   $("round").textContent = round && s.round_count ? `Runde ${round.round_index + 1} von ${s.round_count}` : "";
   renderPlayers(s);
   const stage = $("stage");
@@ -98,9 +101,9 @@ function render() {
     const qr = s.join_url ? `<div class="qr"><img src="${base}/join.svg?u=${encodeURIComponent(s.join_url)}" alt=""></div>` : "";
     const start = s.auto_start_at ? `<div class="sub" id="countdown"></div>` : "";
     stage.innerHTML = `${qr}<div class="question">Scanne den Code und mach mit!</div>${s.source === "plus" && s.preparing ? `<div class="sub">Runden werden vorbereitet: ${s.prepared} von ${s.round_count}</div>` : ""}
-      <div class="sub">${esc(QUIZ_NAMES[s.quiz_type] || "")}${s.preparing ? " · wird vorbereitet …" : ""}</div>${start}`;
+      <div class="sub">${esc(modeName(s))}${s.preparing ? " · wird vorbereitet …" : ""}</div>${start}`;
   } else if (s.phase === "listening" && round) {
-    stage.innerHTML = `<div class="label">Hör genau hin, gleich kommt die Frage …</div>${ring()}
+    stage.innerHTML = `<div class="label">${s.quiz_type === "lyrics" ? "Hör genau hin, gleich stoppt die Musik …" : "Hör genau hin, gleich kommt die Frage …"}</div>${ring()}
       <div class="eq"><span></span><span></span><span></span><span></span><span></span></div>`;
   } else if (s.phase === "answering" && round) {
     let extra = "";
@@ -110,9 +113,12 @@ function render() {
       extra += `<div class="timeline">${round.timeline.map((e) => `<span>${esc(e.year ?? "?")}</span>`).join("")}</div>`;
     }
     const answered = s.players.filter((p) => p.answered).length;
-    const prompt = round.question
+    let prompt = round.question
       ? `<div class="question">${esc(round.question)}</div>`
       : `<div class="label">${s.quiz_type === "year_guess" ? "Aus welchem Jahr ist der Song?" : "Hör genau hin …"}</div>`;
+    if (round.lead_in) prompt = `<div class="label">Wie geht es weiter?</div><div class="question">… ${esc(round.lead_in)}</div><div class="mask">${Array(round.answer_words).fill("____").join(" ")}</div>`;
+    if (round.stage) prompt = `<div class="label">Stufe ${round.stage.index + 1} von ${round.stage.count}: ${round.stage.seconds} Sekunden · ${round.stage.points} Punkte</div>` + prompt;
+    if (round.effect) prompt = `<div class="label">Effekt: <b>${esc(round.effect)}</b></div>` + prompt;
     stage.innerHTML = `${prompt}${ring()}
       <div class="eq"><span></span><span></span><span></span><span></span><span></span></div>
       ${extra}<div class="sub">${answered} von ${s.players.length} haben geantwortet</div>`;
@@ -123,15 +129,18 @@ function render() {
     const year = releaseYear ? `<div class="${s.quiz_type === "year_guess" ? "big" : "sub"}">${esc(releaseYear)}</div>` : "";
     const explanation = round.explanation ? `<div class="sub" style="max-width:90%">${esc(round.explanation)}</div>` : "";
     const guesses = round.guesses && round.guesses.length
-      ? `<div class="timeline">${round.guesses.map((g) => `<span>${esc(g.name)}: ${esc(g.year)}${g.points ? ` (+${g.points})` : ""}</span>`).join("")}</div>` : "";
+      ? `<div class="timeline">${round.guesses.map((g) => `<span>${esc(g.name)}: ${g.year !== undefined ? esc(g.year) : `„${esc(g.text)}“`}${g.points ? ` (+${g.points})` : ""}</span>`).join("")}</div>` : "";
     const correct = round.correct_option && !String(round.answer_label || "").startsWith(round.correct_option) ? `<div class="sub">Richtig: ${esc(round.correct_option)}</div>` : "";
     const result = round.result ? `<div class="sub">${round.result.correct} von ${round.result.total} richtig</div>` : "";
     const fastest = round.fastest && round.fastest.name ? `<div class="sub">Am schnellsten: ${esc(round.fastest.name)}</div>` : "";
-    stage.innerHTML = s.quiz_type === "facts"
+    stage.innerHTML = ["facts", "who_sings"].includes(s.quiz_type)
       ? `<div class="question">${esc(round.question || "")}</div><div class="answer">${esc(round.correct_option || "")}</div>${explanation}<div class="sub">${esc(round.answer_label || "")}</div>${result}`
+      : s.quiz_type === "lyrics"
+      ? `<div class="label">… ${esc(round.lead_in || "")}</div><div class="answer">${esc(round.lyric_answer || "")}</div><div class="sub">${esc(round.answer_label || "")}</div>${guesses}${result}`
       : `${cover}<div class="answer">${esc(round.answer_label || "")}</div>${year}${correct}${guesses}${result}${fastest}`;
   } else if (s.phase === "finished") {
-    const top = [...s.players].sort((a, b) => b.score - a.score).slice(0, 3);
+    const teams = s.teams && s.teams.length;
+    const top = [...(teams ? s.teams.map((t) => ({ name: `Team ${t.name}`, score: t.score })) : s.players)].sort((a, b) => b.score - a.score).slice(0, 3);
     const order = [top[1], top[0], top[2]];
     const cls = ["p2", "p1", "p3"];
     stage.innerHTML = `<div class="question">Endstand</div><div class="podium">${order
@@ -147,8 +156,15 @@ function ring() {
     <div class="num" id="countdown"></div></div>`;
 }
 
+function modeName(s) {
+  return s.mode_label || QUIZ_NAMES[s.quiz_type] || "";
+}
+
 function renderPlayers(s) {
   const revealed = s.phase === "reveal" || s.phase === "finished";
+  const teamOf = (p) => (s.teams && p.team !== undefined ? s.teams[p.team] : null);
+  const teams = s.teams && s.teams.length
+    ? `<div class="teams">${[...s.teams].sort((a, b) => b.score - a.score).map((t) => `<div style="border-color:${esc(t.color)}"><span>${esc(t.name)}</span><b>${t.score}</b></div>`).join("")}</div>` : "";
   $("sideTitle").textContent = revealed || s.phase === "answering" || s.phase === "listening" ? "Punktestand" : "Spieler";
   const players = [...(s.players || [])].sort((a, b) => b.score - a.score);
   $("players").innerHTML = players
@@ -158,10 +174,13 @@ function renderPlayers(s) {
       if (s.phase === "reveal" && p.correct === true) classes.push("correct");
       if (s.phase === "reveal" && p.correct === false) classes.push("wrong");
       const delta = s.phase === "reveal" && p.points ? `+${p.points}` : "";
-      return `<div class="${classes.join(" ")}"><span class="rank">${i + 1}.</span><span class="name">${esc(p.name)}</span>
+      const team = teamOf(p);
+      const dot = team ? `<i class="dot" style="background:${esc(team.color)}"></i>` : "";
+      return `<div class="${classes.join(" ")}"><span class="rank">${i + 1}.</span>${dot}<span class="name">${esc(p.name)}</span>
         <span class="delta">${delta}</span><span class="score">${p.score}</span></div>`;
     })
     .join("");
+  if (teams) $("players").innerHTML = teams + $("players").innerHTML;
 }
 
 function tick() {
@@ -171,6 +190,9 @@ function tick() {
   let target = null;
   let from = round ? round.started_at : null;
   if (state.phase === "answering" && round) target = round.deadline;
+  if (state.phase === "answering" && round && round.stage && round.stage.until) {
+    target = round.stage.until; from = target - round.stage.seconds - 4;
+  }
   if (state.phase === "listening" && round) { target = round.listen_until; from = round.listen_started_at; }
   if (state.phase === "lobby") target = state.auto_start_at;
   if (!target) { el.textContent = ""; return; }

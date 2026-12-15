@@ -1,6 +1,6 @@
 {
   "manifest": {
-    "description": "Companion TV screen, smart song snippets and new games (guess the year, AI background questions) for the Music Quiz."
+    "description": "Companion TV screen, smart song snippets and new games for the Music Quiz: guess the year, AI background questions, who sings the original, intro flash, distorted songs and finish the lyrics, also in teams."
   },
   "config_entries": {
     "access_code": {
@@ -16,8 +16,16 @@
       "description": "Moves every round of the built-in Music Quiz to a recognisable part of its song (usually the first chorus), chosen from the audio analysis. Off: the built-in quiz starts at the beginning as usual."
     },
     "ai_engine": {
-      "label": "AI engine for background questions",
-      "description": "The AI that writes the questions of the game mode 'Hintergrundfragen'."
+      "label": "AI engine",
+      "description": "The AI for the game modes 'Hintergrundfragen' and 'Wer singt das?' and the theme 'One-Hit-Wonder'."
+    },
+    "ring_lights": {
+      "label": "Ring lights (Home Assistant)",
+      "description": "Optional. Light entities, e.g. the LED rings of Echo Dots, separated by commas. They show the phase of a game: blue lobby, purple listening, orange answering, green reveal. Needs the Home Assistant provider."
+    },
+    "button_entities": {
+      "label": "Buttons (Home Assistant)",
+      "description": "Optional. Entities whose state change does the next step of a game (start, reveal, next round), e.g. the action button of an Echo Dot as event or binary_sensor entity."
     }
   },
   "page": {

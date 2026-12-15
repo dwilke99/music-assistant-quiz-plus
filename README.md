@@ -12,6 +12,13 @@ getrennt von Music Assistant aktualisiert.
 | **Intelligenter Ausschnitt:** Songs starten an einer gut erkennbaren Stelle (meist dem ersten Refrain) statt am Intro. Auch für das eingebaute Quiz. | 0.2 |
 | **Jahr raten:** Song hören, auf dem Handy das Erscheinungsjahr wählen, Punkte nach Abstand. | 0.2 |
 | **Hintergrundfragen:** Song hören, danach eine KI-Frage zu Song oder Künstler mit vier Antworten. | 0.2 |
+| **Wer singt das?** Eine Coverversion läuft, gesucht ist der Interpret des Originals. | 0.3 |
+| **Intro-Blitz:** 2, dann 5, dann 10 Sekunden vom Songanfang, früher richtig gibt mehr Punkte. | 0.3 |
+| **Verfremdet:** rückwärts, doppelt so schnell, Zeitlupe, Mickymaus, tiefe Stimme, nur Bass oder ohne Gesang. | 0.3 |
+| **Lyrics ergänzen:** Die Musik stoppt vor einer Zeile, alle tippen die nächsten Worte. | 0.3 |
+| **Teams** (2 bis 4) für alle Spielarten, mit Teamwertung auf dem Fernseher. | 0.3 |
+| **Themenrunden:** Jahrzehnte, Genres, Lieblingssongs (auch die anderer Nutzer), Meistgespielt, One-Hit-Wonder (KI). | 0.3 |
+| **Echo Dots:** Ringlicht zeigt die Spielphase, eine Taste löst den nächsten Schritt aus (über Home Assistant). | 0.3 |
 
 ## Begleitbildschirm
 
@@ -54,9 +61,14 @@ AV-Receiver per AirPlay, und auf dem Fernseher nur den Begleitbildschirm zeigen.
 - **Zugangscode** (optional): nur Buchstaben und Ziffern. Ohne Code ist die Adresse `/tv`.
 - **Antwortoptionen auf dem Bildschirm zeigen** (Standard: aus), nur fürs eingebaute Quiz.
 - **Intelligenter Ausschnitt im eingebauten Quiz** (Standard: an).
-- **KI für Hintergrundfragen**.
+- **KI**: für Hintergrundfragen, Wer singt das? und das Thema One-Hit-Wonder.
+- **Ringlichter** (optional): Licht-Entitäten aus Home Assistant, durch Kommas getrennt. Blau
+  Lobby, Lila Zuhören, Orange Antworten, Grün Auflösung, Weiß Endstand, aus ohne Spiel.
+- **Knöpfe** (optional): Entitäten, deren Zustandswechsel den nächsten Schritt auslöst (Start,
+  Auflösen, Weiter), z. B. eine `event.*`- oder `binary_sensor.*`-Entität der Echo-Dot-Taste.
+  Beides braucht den Home-Assistant-Provider in Music Assistant.
 
-## Eigene Spiele: Jahr raten und Hintergrundfragen
+## Eigene Spiele
 
 **Spiel anlegen:** In der Music-Assistant-App im Menü **Musikquiz Plus** öffnen. Dort Spielart,
 Player (z. B. den Receiver), Playlists, Rundenzahl und Zeiten wählen und „Spiel anlegen“
@@ -78,6 +90,31 @@ Fakten erfinden, schätzt sie selbst ein, wie sicher sie ist. Unsichere Fragen f
 der nächste Song kommt dran. Punkte: 10 für richtig plus bis zu 5 für Schnelligkeit. Dafür in
 den Plugin-Einstellungen eine KI wählen (dieselben, die Music Assistant auch sonst nutzt, z. B.
 über Home Assistant).
+
+**Ohne Titel am Fernseher:** Während geraten wird, spielt das Plugin den Ausschnitt als eigene
+kurze Audiodatei („Musikquiz“) ab. Receiver und Fernseher zeigen deshalb keinen Titel und kein
+Cover. Erst bei der Auflösung läuft der echte Song weiter.
+
+**Wer singt das?** Die KI prüft die Songs der Quellen und nimmt nur sichere Coverversionen.
+Am besten eine Playlist mit Coversongs wählen. Punkte wie bei Hintergrundfragen.
+
+**Intro-Blitz:** Erst 2, dann 5, dann 10 Sekunden vom Songanfang, dazwischen je 4 Sekunden
+Pause. Richtig in Stufe 1 gibt 10, in Stufe 2 6, in Stufe 3 3 Punkte.
+
+**Verfremdet:** Effekte beim Anlegen auswählen, sie wechseln sich ab. Gesucht ist der Song.
+
+**Lyrics ergänzen:** Braucht synchronisierte Liedtexte, die Music Assistant über einen
+Lyrics-Anbieter wie LRCLIB holt. Songs ohne solche Texte werden übersprungen. Groß- und
+Kleinschreibung, Akzente, Satzzeichen und kleine Tippfehler zählen nicht. Alle Wörter richtig
+gibt 10 Punkte, sonst anteilig bis 8.
+
+**Teams:** Beim Anlegen 2 bis 4 Teams wählen. Mitspieler wählen ihr Team beim Beitreten (sonst
+kommen sie ins kleinste) und können es in der Lobby wechseln. Ein Team hat die Summe der Punkte
+seiner Mitglieder.
+
+**Themenrunden:** Statt oder zusätzlich zu Playlists Themen und Genres der Bibliothek ankreuzen.
+Lieblingssongs gelten pro Music-Assistant-Nutzer. One-Hit-Wonder sucht die KI aus zufälligen
+Songs der Bibliothek.
 
 ## Intelligenter Ausschnitt
 
@@ -128,7 +165,8 @@ pytest
 - `music_quiz_plus/__init__.py`: der Provider, folgt den Events des eingebauten Quiz und
   liefert Seite, Zustand (JSON) und Server-Sent-Events aus
 - `music_quiz_plus/snippet.py`: Wahl des Startpunkts aus der Audio-Analyse
-- `music_quiz_plus/game.py`: Spiel-Engine für Jahr raten und Hintergrundfragen
+- `music_quiz_plus/game.py`: Spiel-Engine aller Spielarten und Teams
+- `music_quiz_plus/effects.py`, `lyrics.py`, `themes.py`: Effekte, Lyrics-Runden, Themen
 - `music_quiz_plus/ai_questions.py`: Prompt und Prüfung der KI-Fragen
 - `music_quiz_plus/scoring.py`: Punkte
 - `music_quiz_plus/web/`: Fernseher (`companion.html`), Handy (`play.html`), Spielleitung

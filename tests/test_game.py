@@ -10,6 +10,9 @@ from typing import Any
 import pytest
 
 from music_quiz_plus.game import (
+    INTRO_POINTS,
+    INTRO_STAGES,
+    Clip,
     GameConfig,
     GameError,
     GameMode,
@@ -32,7 +35,11 @@ class FakeBackend:
         self.tracks = SONGS if tracks is None else tracks
         self.ai = list(ai or [])
         self.played: list[tuple[str, str, float]] = []
+        self.clips: list[tuple[str, str, Clip]] = []
+        self.prepared: list[tuple[str, Clip]] = []
         self.stopped: list[str] = []
+        self.lyrics: dict[str, str] = {}
+        self.clips_fail = False
 
     async def load_tracks(self, source_uris: list[str]) -> list[TrackInfo]:
         return list(self.tracks)
@@ -42,6 +49,17 @@ class FakeBackend:
 
     async def play(self, player_id: str, track: TrackInfo, start_position: float) -> None:
         self.played.append((player_id, track.uri, start_position))
+
+    async def play_clip(self, player_id: str, track: TrackInfo, clip: Clip) -> None:
+        if self.clips_fail:
+            raise RuntimeError("no stream")
+        self.clips.append((player_id, track.uri, clip))
+
+    async def prepare_clip(self, track: TrackInfo, clip: Clip) -> None:
+        self.prepared.append((track.uri, clip))
+
+    async def get_lyrics(self, track: TrackInfo) -> str | None:
+        return self.lyrics.get(track.uri)
 
     async def stop(self, player_id: str) -> None:
         self.stopped.append(player_id)
@@ -98,7 +116,9 @@ async def test_year_game_from_lobby_to_end() -> None:
 
     await engine.start()
     assert engine.game is not None and engine.game.phase == Phase.ANSWERING
-    assert backend.played[0][0] == "receiver" and backend.played[0][2] == 42.0
+    player_id, _uri, clip = backend.clips[0]
+    assert player_id == "receiver" and clip.start == 42.0 and clip.duration == 40.0
+    assert not backend.played  # the song itself only plays at the reveal
     year = engine.game.rounds[0].track.year
     assert year is not None
     public = json.dumps(engine.public_state())
@@ -115,6 +135,7 @@ async def test_year_game_from_lobby_to_end() -> None:
         "Ben": 5,
     }
     assert engine.player_state(ben)["you"]["points"] == 5
+    assert backend.played and backend.played[-1][2] == 42.0  # plays on from the snippet
 
     await engine.next()
     await engine.reveal()
@@ -255,3 +276,188 @@ def _fast_timer(engine: QuizEngine) -> Any:
         original(engine, 0.01, action)
 
     return fast
+
+
+async def test_failed_clip_plays_the_song_itself() -> None:
+    """When no clip can be made, a year round plays the song from its snippet."""
+    backend = FakeBackend()
+    backend.clips_fail = True
+    engine = _engine(backend)
+    await engine.create(_config())
+    await _prepared(engine)
+    engine.join("Anna")
+    await engine.start()
+    assert backend.played[0][2] == 42.0
+    assert engine.game is not None and engine.game.error is None
+    await engine.end()
+
+
+async def test_teams_add_up_and_balance() -> None:
+    """New players fill the smallest team; a team scores what its members score."""
+    engine = _engine(FakeBackend())
+    config = _config(rounds=1)
+    config.teams = 2
+    await engine.create(config)
+    await _prepared(engine)
+    anna = engine.join("Anna")
+    ben = engine.join("Ben")
+    cleo = engine.join("Cleo", team=0)
+    assert engine.game is not None
+    teams = {p.name: p.team for p in engine.game.players.values()}
+    assert teams == {"Anna": 0, "Ben": 1, "Cleo": 0}
+    engine.join("", ben, team=0)  # switching in the lobby
+    assert engine.game.players[ben].team == 0
+    engine.join("", ben, team=1)
+
+    await engine.start()
+    year = engine.game.rounds[0].track.year
+    assert year is not None
+    await engine.answer(anna, year)
+    await engine.answer(cleo, year + 1)
+    await engine.answer(ben, year + 3)
+    state = engine.public_state()
+    assert state is not None
+    assert [(t["name"], t["score"], t["members"]) for t in state["teams"]] == [
+        ("Rot", 17, ["Anna", "Cleo"]),
+        ("Blau", 3, ["Ben"]),
+    ]
+    await engine.end()
+
+
+async def test_intro_blitz_gives_more_points_for_earlier_answers() -> None:
+    """The intro plays longer stage by stage; the stage of the answer sets the points."""
+    backend = FakeBackend()
+    engine = _engine(backend)
+    await engine.create(_config(GameMode.INTRO, rounds=1))
+    await _prepared(engine)
+    game = engine.game
+    assert game is not None
+    anna = engine.join("Anna")
+    ben = engine.join("Ben")
+    await engine.start()
+    question = game.rounds[0].question
+    assert question is not None and len(question.options) == 4
+    assert question.options[question.correct_index] == game.rounds[0].track.label
+    assert backend.clips[-1][2] == Clip(0.0, float(INTRO_STAGES[0]))
+    state = engine.public_state()
+    assert state is not None and state["current_round"]["stage"]["points"] == INTRO_POINTS[0]
+    assert len(state["current_round"]["options"]) == 4
+
+    await engine.answer(anna, question.correct_index)
+    await engine._next_stage()
+    await engine._next_stage()
+    assert backend.clips[-1][2] == Clip(0.0, float(INTRO_STAGES[2]))
+    await engine.answer(ben, question.correct_index)
+    assert game.phase == Phase.REVEAL
+    assert game.rounds[0].points == {anna: INTRO_POINTS[0], ben: INTRO_POINTS[2]}
+    assert backend.played[-1][2] == 0.0
+    await engine.end()
+
+
+async def test_effects_mode_distorts_the_clip() -> None:
+    """A round of 'Verfremdet' plays its clip with the effect and asks for the song."""
+    backend = FakeBackend()
+    engine = _engine(backend)
+    config = _config(GameMode.EFFECTS, rounds=2)
+    config.effects = ("fast",)
+    await engine.create(config)
+    await _prepared(engine)
+    engine.join("Anna")
+    await engine.start()
+    clip = backend.clips[-1][2]
+    assert clip.filters == ("atempo=2.0",) and clip.duration == 80.0  # twice the 40 s
+    state = engine.public_state()
+    assert state is not None and state["current_round"]["effect"] == "Doppelt so schnell"
+    assert state["current_round"]["question"] == "Welcher Song ist das?"
+    await asyncio.sleep(0)
+    assert backend.prepared and backend.prepared[0][0] == engine.game.rounds[1].track.uri  # type: ignore[union-attr]
+    await engine.end()
+
+
+LRC = "\n".join(
+    f"[{m:02d}:{s:02d}.00]{text}"
+    for m, s, text in [
+        (0, 10, "Erste Zeile hier"),
+        (0, 40, "Zweite Zeile kommt jetzt"),
+        (1, 0, "Und dann singen alle mit"),
+        (1, 20, "Noch eine Zeile zum Schluss"),
+        (2, 50, "Ende vom Lied ist das"),
+    ]
+)
+
+
+async def test_lyrics_mode_stops_and_scores_typed_words() -> None:
+    """The music stops before a line; typed words score by how many match."""
+    backend = FakeBackend()
+    backend.lyrics = {SONGS[0].uri: LRC}
+    clock = Clock()
+    engine = _engine(backend, clock)
+    await engine.create(_config(GameMode.LYRICS, rounds=3))
+    await _prepared(engine)
+    game = engine.game
+    assert game is not None and len(game.rounds) == 1  # only one song has lyrics
+    anna = engine.join("Anna")
+    ben = engine.join("Ben")
+    await engine.start()
+    task = game.rounds[0].lyric
+    assert task is not None
+    clip = backend.clips[-1][2]
+    assert clip.start == task.clip_start and clip.start + (clip.duration or 0) == task.cut_at
+    assert game.phase == Phase.LISTENING
+    clock.now += 20
+    await engine._open_question()
+    state = engine.public_state()
+    assert state is not None
+    assert state["current_round"]["lead_in"] and "lyric_answer" not in state["current_round"]
+    await engine.answer(anna, task.answer.upper() + "!")
+    await engine.answer(ben, "irgendwas")
+    assert game.rounds[0].points == {anna: 10, ben: 0}
+    reveal = engine.public_state()
+    assert reveal is not None and reveal["current_round"]["lyric_answer"] == task.answer
+    assert reveal["current_round"]["guesses"][0]["name"] == "Anna"
+    assert backend.played[-1][2] == max(task.cut_at - 1, 0)
+    await engine.end()
+
+
+async def test_who_sings_asks_for_the_original_artist() -> None:
+    """The AI finds the covers among the songs; the round asks for the original artist."""
+    tracks = [
+        TrackInfo(uri=f"lib://track/{i}", title=f"Song {i}", artist=f"Band {i}", year=2000)
+        for i in range(5)
+    ]
+    covers = json.dumps(
+        {
+            "covers": [
+                {"n": 0, "original_artist": "Original A", "original_year": 1969, "confidence": 0.9},
+                {"n": 1, "original_artist": "Original B", "confidence": 0.3},
+            ]
+        }
+    )
+    backend = FakeBackend(tracks, ai=[covers])
+    engine = _engine(backend)
+    await engine.create(_config(GameMode.WHO_SINGS, rounds=3))
+    await _prepared(engine)
+    game = engine.game
+    assert game is not None and len(game.rounds) == 1
+    question = game.rounds[0].question
+    assert question is not None and question.question == "Wer hat das Original gesungen?"
+    correct = question.options[question.correct_index]
+    assert correct == "Original A"  # the other cover is not sure enough
+    assert "1969" in question.explanation
+    assert game.rounds[0].track.artist in question.explanation
+    await engine.end()
+
+
+async def test_proceed_walks_through_the_game() -> None:
+    """One button starts, reveals and goes on."""
+    engine = _engine(FakeBackend())
+    await engine.create(_config(rounds=1))
+    await _prepared(engine)
+    engine.join("Anna")
+    await engine.proceed()
+    assert engine.game is not None and engine.game.phase == Phase.ANSWERING
+    await engine.proceed()
+    assert engine.game.phase == Phase.REVEAL
+    await engine.proceed()
+    assert engine.game.phase == Phase.FINISHED
+    await engine.end()

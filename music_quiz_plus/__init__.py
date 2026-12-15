@@ -9,8 +9,13 @@ A community provider that runs next to the built-in ``music_quiz`` plugin:
 - **Intelligenter Ausschnitt** (smart snippet): a round starts at a recognisable part of the
   song, chosen from Music Assistant's audio analysis. See ``snippet.py``. It is used by the
   games of this plugin and, optionally, moves the built-in quiz to that part as well.
-- **Own games** (``game.py``): *Jahr raten*, guessing the release year, and
-  *Hintergrundfragen*, AI written questions about the song or its artist.
+- **Own games** (``game.py``): *Jahr raten*, *Hintergrundfragen*, *Wer singt das?*,
+  *Intro-Blitz*, *Verfremdet* and *Lyrics ergänzen*, also in teams, with songs of playlists,
+  genres or themes of the library (``themes.py``).
+- **Clips**: the games play the part of a song the players guess as a short audio file of this
+  plugin, so a TV or receiver shows no title. Effects are applied to it by ffmpeg.
+- **Echo Dots** (optional, through the Home Assistant provider): ring lights show the phase of
+  the game, a button entity does the next step.
 
 Where it is served:
 
@@ -28,6 +33,7 @@ Where it is served:
       /quizplus/<code>/play/events  a player's state as server-sent events (?token=)
       /quizplus/<code>/play/join    POST {name, token?} -> {token}
       /quizplus/<code>/play/answer  POST {token, value}
+      /quizplus/<code>/clip/<id>/Musikquiz.wav   a clip the player plays
 """
 
 from __future__ import annotations
@@ -36,6 +42,7 @@ import asyncio
 import contextlib
 import hmac
 import json
+import secrets
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from pathlib import Path
@@ -46,19 +53,46 @@ from music_assistant.controllers.webserver.helpers.auth_middleware import (
     current_user,
     impersonated_user,
 )
+from music_assistant.helpers.audio import create_streaming_wave_header
 from music_assistant.helpers.plugin_engines import (
     create_ai_engine_config_entries,
     resolve_ai_engine_setting,
 )
 from music_assistant.helpers.uri import parse_uri
+from music_assistant.models.music_provider import MusicProvider
 from music_assistant.models.plugin import PluginProvider
 from music_assistant_models.config_entries import ConfigEntry
-from music_assistant_models.enums import AlbumType, ConfigEntryType, EventType, QueueOption
-from music_assistant_models.media_items import Album, Artist, Genre, Playlist, Track
+from music_assistant_models.enums import (
+    AlbumType,
+    ConfigEntryType,
+    ContentType,
+    EventType,
+    MediaType,
+    QueueOption,
+)
+from music_assistant_models.media_items import (
+    Album,
+    Artist,
+    AudioFormat,
+    Genre,
+    Playlist,
+    Track,
+)
 
 from .companion import build_companion_state
-from .game import GameConfig, GameError, GameMode, QuizEngine, TrackInfo
+from .effects import EFFECTS
+from .game import (
+    AI_MODES,
+    MODE_LABELS,
+    Clip,
+    GameConfig,
+    GameError,
+    GameMode,
+    QuizEngine,
+    TrackInfo,
+)
 from .snippet import SnippetMode, SongAnalysis, choose_start
+from .themes import THEME_PREFIX, ThemeLoader, theme_options
 
 if TYPE_CHECKING:
     from music_assistant.mass import MusicAssistant
@@ -74,6 +108,25 @@ CONF_ACCESS_CODE: Final = "access_code"
 CONF_SHOW_OPTIONS: Final = "show_options"
 CONF_SMART_START_BUILTIN: Final = "smart_start_builtin"
 CONF_AI_ENGINE: Final = "ai_engine"
+CONF_RING_LIGHTS: Final = "ring_lights"
+CONF_BUTTON_ENTITIES: Final = "button_entities"
+HASS_DOMAIN: Final = "hass"
+# ring light color per phase of a game
+RING_COLORS: Final = {
+    "lobby": (0, 90, 255),
+    "listening": (150, 0, 255),
+    "answering": (255, 150, 0),
+    "reveal": (0, 210, 90),
+    "finished": (255, 255, 255),
+}
+RING_BRIGHTNESS: Final = 180
+BUTTON_DEBOUNCE: Final = 1.5
+CLIP_FORMAT: Final = AudioFormat(
+    content_type=ContentType.PCM_S16LE, sample_rate=44100, bit_depth=16, channels=2
+)
+# clips kept in memory: the running round's, the next one's and a few before
+MAX_CLIPS: Final = 6
+CLIP_FILE: Final = "Musikquiz.wav"
 NO_CODE_SEGMENT: Final = "tv"
 KEEPALIVE_SECONDS: Final = 15.0
 WEB_DIR: Final = Path(__file__).parent / "web"
@@ -127,7 +180,14 @@ class MusicQuizPlus(PluginProvider):
         # (game start, round) of the built-in quiz last moved to its smart start
         self._builtin_seeked: tuple[Any, Any] | None = None
         self._tracks: dict[str, Track] = {}
-        self.engine = QuizEngine(MassBackend(self), self._broadcast)
+        # clips by id, and the task making each clip by (uri, clip)
+        self._clip_data: dict[str, bytes] = {}
+        self._clip_tasks: dict[tuple[str, Clip], asyncio.Task[str]] = {}
+        self._ring_phase: str | None = None
+        self._button_unsubscribe: Callable[[], None] | None = None
+        self._button_pressed_at = 0.0
+        self.themes = ThemeLoader(self)
+        self.engine = QuizEngine(MassBackend(self), self._on_game_change)
 
     async def get_config_entries(self) -> tuple[ConfigEntry, ...]:
         """Return the settings of this provider."""
@@ -151,6 +211,20 @@ class MusicQuizPlus(PluginProvider):
                 default_value=True,
             ),
             *await create_ai_engine_config_entries(self.mass, CONF_AI_ENGINE),
+            ConfigEntry(
+                key=CONF_RING_LIGHTS,
+                type=ConfigEntryType.STRING,
+                required=False,
+                default_value="",
+                advanced=True,
+            ),
+            ConfigEntry(
+                key=CONF_BUTTON_ENTITIES,
+                type=ConfigEntryType.STRING,
+                required=False,
+                default_value="",
+                advanced=True,
+            ),
         )
 
     @property
@@ -178,6 +252,7 @@ class MusicQuizPlus(PluginProvider):
             self.mass.streams.register_dynamic_route(f"{ROUTE_ROOT}/*", self._handle_request)
         )
         await self._refresh_public_state()
+        self.mass.create_task(self._ensure_button())
         self.logger.info("Begleitbildschirm: %s", self.companion_url)
 
     async def unload(self, is_removed: bool = False) -> None:
@@ -185,7 +260,15 @@ class MusicQuizPlus(PluginProvider):
         for unsubscribe in self._unsubscribers:
             unsubscribe()
         self._unsubscribers.clear()
+        if self._button_unsubscribe is not None:
+            with contextlib.suppress(Exception):
+                self._button_unsubscribe()
+            self._button_unsubscribe = None
         await self.engine.end()
+        for task in self._clip_tasks.values():
+            task.cancel()
+        self._clip_tasks.clear()
+        self._clip_data.clear()
         for listener in list(self._listeners):
             with contextlib.suppress(asyncio.QueueFull):
                 listener.put_nowait("")
@@ -299,14 +382,18 @@ class MusicQuizPlus(PluginProvider):
         result: dict[str, TrackInfo] = {}
         for source_uri in source_uris:
             try:
-                media_type, provider, item_id = await parse_uri(source_uri)
-                item = await self.mass.music.get_item(
-                    media_type=media_type,
-                    item_id=item_id,
-                    provider_instance_id_or_domain=provider,
-                    allow_update_metadata=False,
-                )
-                async for track in self._iter_tracks(item):
+                if source_uri.startswith(THEME_PREFIX):
+                    tracks = await self.themes.tracks(source_uri.removeprefix(THEME_PREFIX))
+                else:
+                    media_type, provider, item_id = await parse_uri(source_uri)
+                    item = await self.mass.music.get_item(
+                        media_type=media_type,
+                        item_id=item_id,
+                        provider_instance_id_or_domain=provider,
+                        allow_update_metadata=False,
+                    )
+                    tracks = [track async for track in self._iter_tracks(item)]
+                for track in tracks:
                     if track.uri and track.uri not in result and len(result) < MAX_SOURCE_TRACKS:
                         self._tracks[track.uri] = track
                         result[track.uri] = await self._track_info(track)
@@ -381,6 +468,85 @@ class MusicQuizPlus(PluginProvider):
             queue = self.mass.player_queues.get_active_queue(player_id)
             await self.mass.player_queues.stop(queue.queue_id if queue else player_id)
 
+    async def play_clip(self, player_id: str, uri: str, clip: Clip) -> None:
+        """Play a clip of a track on a player, as an audio file without the track's title."""
+        clip_id = await self.clip_id(uri, clip)
+        url = f"{self.companion_url}/clip/{clip_id}/{CLIP_FILE}"
+        with system_auth_context():
+            queues = self.mass.player_queues
+            queue = queues.get_active_queue(player_id)
+            await queues.play_media(
+                queue.queue_id if queue else player_id, url, option=QueueOption.REPLACE
+            )
+
+    async def clip_id(self, uri: str, clip: Clip) -> str:
+        """Return the id of a clip, making it when it is not made or being made yet."""
+        key = (uri, clip)
+        task = self._clip_tasks.get(key)
+        if task is None or (task.done() and (task.cancelled() or task.exception())):
+            task = asyncio.create_task(self._render_clip(uri, clip))
+            self._clip_tasks[key] = task
+            while len(self._clip_tasks) > MAX_CLIPS:
+                old_key = next(iter(self._clip_tasks))
+                old = self._clip_tasks.pop(old_key)
+                if old.done() and not old.cancelled() and not old.exception():
+                    self._clip_data.pop(old.result(), None)
+                else:
+                    old.cancel()
+        return await asyncio.shield(task)
+
+    async def _render_clip(self, uri: str, clip: Clip) -> str:
+        """Make a clip of a track as a WAV file in memory; return its id."""
+        with system_auth_context():
+            track = self._tracks.get(uri) or await self.mass.music.get_item_by_uri(uri)
+            if not isinstance(track, Track):
+                raise GameError("Kein Song.")
+            streamdetails = None
+            for mapping in sorted(
+                track.provider_mappings, key=lambda m: m.quality or 0, reverse=True
+            ):
+                provider = self.mass.get_provider(mapping.provider_instance)
+                if not mapping.available or not isinstance(provider, MusicProvider):
+                    continue
+                if not provider.available:
+                    continue
+                try:
+                    streamdetails = await provider.get_stream_details(
+                        mapping.item_id, MediaType.TRACK
+                    )
+                    break
+                except Exception as err:
+                    self.logger.debug("No stream of %s at %s: %s", uri, provider.domain, err)
+            if streamdetails is None:
+                raise GameError("Der Song lässt sich nicht abspielen.")
+            seek = int(clip.start)
+            trim = [f"start={clip.start - seek:.2f}"] if clip.start - seek >= 0.01 else []
+            if clip.duration:
+                trim.append(f"duration={clip.duration:.2f}")
+            filters = [f"atrim={':'.join(trim)}", "asetpts=PTS-STARTPTS"] if trim else []
+            filters.extend(clip.filters)
+            chunks = [
+                chunk
+                async for chunk in self.mass.streams.audio.get_media_stream(
+                    streamdetails, CLIP_FORMAT, seek_position=seek, filter_params=filters
+                )
+            ]
+        pcm = b"".join(chunks)
+        if not pcm:
+            raise GameError("Der Ausschnitt ist leer.")
+        clip_id = secrets.token_urlsafe(12)
+        self._clip_data[clip_id] = create_streaming_wave_header(CLIP_FORMAT, len(pcm)) + pcm
+        return clip_id
+
+    async def get_lyrics(self, uri: str) -> str | None:
+        """Return the synced lyrics (LRC) of a track, None without."""
+        track = self._tracks.get(uri)
+        if track is None:
+            return None
+        with system_auth_context():
+            _lyrics, lrc = await self.mass.metadata.get_track_lyrics(track)
+        return lrc or None
+
     async def ai_query(self, prompt: str) -> str:
         """Ask the AI engine of the settings."""
         engine = await resolve_ai_engine_setting(self.mass, self.config.get_value(CONF_AI_ENGINE))
@@ -412,6 +578,15 @@ class MusicQuizPlus(PluginProvider):
         """Return the state an event stream sends: the screen's, or a player's."""
         return self.screen_state() if token is None else self._player_state(token)
 
+    def _on_game_change(self) -> None:
+        """Push a change of a game of this plugin to the screens and the ring lights."""
+        self._broadcast()
+        game = self.engine.game
+        phase = game.phase.value if game is not None else None
+        if phase != self._ring_phase:
+            self._ring_phase = phase
+            self.mass.create_task(self._set_ring_lights(phase))
+
     def _broadcast(self) -> None:
         """Tell every open event stream that the state changed."""
         for listener in list(self._listeners):
@@ -437,10 +612,21 @@ class MusicQuizPlus(PluginProvider):
             ("POST", "play/join"): self._post_join,
             ("POST", "play/answer"): self._post_answer,
         }
+        if request.method in ("GET", "HEAD") and sub_path.startswith("clip/"):
+            return self._get_clip(sub_path.split("/")[1] if sub_path.count("/") else "")
         handler = handlers.get((request.method, sub_path))
         if handler is None:
             return web.Response(status=404)
         return await handler(request)
+
+    def _get_clip(self, clip_id: str) -> web.StreamResponse:
+        """Return a clip as a WAV file."""
+        data = self._clip_data.get(clip_id)
+        if data is None:
+            return web.Response(status=404)
+        return web.Response(
+            body=data, content_type="audio/wav", headers={"Cache-Control": "no-store"}
+        )
 
     async def _get_screen_state(self, _request: web.Request) -> web.StreamResponse:
         """Return the state of the TV screen."""
@@ -456,7 +642,12 @@ class MusicQuizPlus(PluginProvider):
         """Let a player join the game of this plugin."""
         body = await _read_json(request)
         try:
-            token = self.engine.join(str(body.get("name") or ""), body.get("token") or None)
+            team = body.get("team")
+            token = self.engine.join(
+                str(body.get("name") or ""),
+                body.get("token") or None,
+                int(team) if isinstance(team, int | str) and str(team).isdigit() else None,
+            )
         except GameError as err:
             return _json({"error": str(err)}, status=400)
         return _json({"token": token})
@@ -465,8 +656,8 @@ class MusicQuizPlus(PluginProvider):
         """Take a player's answer."""
         body = await _read_json(request)
         try:
-            await self.engine.answer(str(body.get("token") or ""), int(body.get("value")))
-        except (GameError, TypeError, ValueError) as err:
+            await self.engine.answer(str(body.get("token") or ""), body.get("value"))
+        except GameError as err:
             return _json({"error": str(err) or "Ungültige Antwort."}, status=400)
         return _json({"ok": True})
 
@@ -505,6 +696,72 @@ class MusicQuizPlus(PluginProvider):
         if not join_url:
             return web.Response(status=404)
         return web.Response(text=_qr_svg(join_url, 10), content_type="image/svg+xml")
+
+    # ---- Echo Dots (through Home Assistant) ----
+
+    def _hass(self) -> Any | None:
+        """Return the client of the loaded Home Assistant provider, if any."""
+        provider = self.mass.get_provider(HASS_DOMAIN)
+        client = getattr(provider, "hass", None)
+        return client if client is not None and getattr(client, "connected", False) else None
+
+    def _entities(self, key: str, domain: str | None = None) -> list[str]:
+        """Return the entity ids of a setting, a list separated by commas or spaces."""
+        raw = str(self.config.get_value(key) or "")
+        ids = [part.strip() for part in raw.replace(",", " ").split() if "." in part]
+        return [e for e in ids if domain is None or e.startswith(f"{domain}.")]
+
+    async def _set_ring_lights(self, phase: str | None) -> None:
+        """Show the phase of the game on the ring lights, off without a game."""
+        lights = self._entities(CONF_RING_LIGHTS, "light")
+        hass = self._hass() if lights else None
+        if hass is None:
+            return
+        try:
+            if phase is None or phase not in RING_COLORS:
+                await hass.call_service("light", "turn_off", target={"entity_id": lights})
+            else:
+                await hass.call_service(
+                    "light",
+                    "turn_on",
+                    {"rgb_color": list(RING_COLORS[phase]), "brightness": RING_BRIGHTNESS},
+                    target={"entity_id": lights},
+                )
+        except Exception as err:
+            self.logger.debug("Could not set the ring lights: %s", err)
+
+    async def _ensure_button(self) -> None:
+        """Follow the button entities of the settings, once Home Assistant is there."""
+        if self._button_unsubscribe is not None:
+            return
+        buttons = self._entities(CONF_BUTTON_ENTITIES)
+        hass = self._hass() if buttons else None
+        if hass is None:
+            return
+        try:
+            self._button_unsubscribe = await hass.subscribe_entities(self._on_button, buttons)
+        except Exception as err:
+            self.logger.debug("Could not follow the buttons: %s", err)
+
+    def _on_button(self, event: dict[str, Any]) -> None:
+        """Do the next step of the game when a button entity changes its state."""
+        changes = event.get("c") if isinstance(event, dict) else None
+        if not isinstance(changes, dict):
+            return
+        pressed = any(
+            isinstance(change, dict) and "s" in (change.get("+") or {})
+            for change in changes.values()
+        )
+        now = time.monotonic()
+        if not pressed or now - self._button_pressed_at < BUTTON_DEBOUNCE:
+            return
+        self._button_pressed_at = now
+        self.mass.create_task(self._proceed())
+
+    async def _proceed(self) -> None:
+        """Do the next step of the game, if one is running."""
+        with contextlib.suppress(GameError):
+            await self.engine.proceed()
 
     # ---- host page (in the Music Assistant app) ----
 
@@ -549,10 +806,23 @@ class MusicQuizPlus(PluginProvider):
             {"uri": playlist.uri, "name": playlist.name}
             for playlist in await self.mass.music.playlists.library_items(limit=500)
         ]
+        genres = []
+        with contextlib.suppress(Exception):
+            genres = [
+                {"uri": genre.uri, "name": genre.name}
+                for genre in await self.mass.music.genres.library_items(limit=500)
+            ]
         engine = await resolve_ai_engine_setting(self.mass, self.config.get_value(CONF_AI_ENGINE))
         return {
             "players": sorted(players, key=lambda p: p["name"].casefold()),
             "playlists": sorted(playlists, key=lambda p: p["name"].casefold()),
+            "genres": sorted(genres, key=lambda g: g["name"].casefold()),
+            "themes": await theme_options(self.mass),
+            "modes": [
+                {"key": mode.value, "label": label, "needs_ai": mode in AI_MODES}
+                for mode, label in MODE_LABELS.items()
+            ],
+            "effects": [{"key": e.key, "label": e.label} for e in EFFECTS.values()],
             "ai_available": engine is not None,
         }
 
@@ -560,6 +830,7 @@ class MusicQuizPlus(PluginProvider):
         """Run an action of the host."""
         if action == "create":
             await self.engine.create(await self._game_config(body))
+            await self._ensure_button()
         elif action == "start":
             await self.engine.start()
         elif action == "reveal":
@@ -578,14 +849,17 @@ class MusicQuizPlus(PluginProvider):
         if extra:
             sources.append(extra)
         mode = GameMode(str(body.get("mode") or GameMode.YEAR_GUESS))
-        if mode == GameMode.FACTS:
+        needs_ai = mode in AI_MODES or any("one_hit" in uri for uri in sources)
+        if needs_ai:
             engine = await resolve_ai_engine_setting(
                 self.mass, self.config.get_value(CONF_AI_ENGINE)
             )
             if engine is None:
                 raise GameError(
-                    "Für Hintergrundfragen zuerst in den Plugin-Einstellungen eine KI wählen."
+                    f"Für „{MODE_LABELS[mode] if mode in AI_MODES else 'One-Hit-Wonder'}“ "
+                    "zuerst in den Plugin-Einstellungen eine KI wählen."
                 )
+        effects = body.get("effects")
         return GameConfig(
             mode=mode,
             source_uris=sources,
@@ -596,6 +870,12 @@ class MusicQuizPlus(PluginProvider):
             listen_seconds=int(body.get("listen_seconds") or 20),
             snippet_mode=SnippetMode(str(body.get("snippet_mode") or SnippetMode.SMART)),
             auto_advance_seconds=int(body.get("auto_advance_seconds") or 0),
+            teams=int(body.get("teams") or 0),
+            **(
+                {"effects": tuple(str(e) for e in effects)}
+                if isinstance(effects, list) and effects
+                else {}
+            ),
         )
 
 
@@ -617,9 +897,21 @@ class MassBackend:
             return choose_start(None, duration=track.duration, window=window, mode=mode)
         return await self._provider.snippet_start_for(full_track, window, mode)
 
+    async def play_clip(self, player_id: str, track: TrackInfo, clip: Clip) -> None:
+        """Play a part of the song, without its title showing on the player."""
+        await self._provider.play_clip(player_id, track.uri, clip)
+
+    async def prepare_clip(self, track: TrackInfo, clip: Clip) -> None:
+        """Make a clip ready ahead of its round."""
+        await self._provider.clip_id(track.uri, clip)
+
     async def play(self, player_id: str, track: TrackInfo, start_position: float) -> None:
         """Play the song on the player from the position."""
         await self._provider.play_track(player_id, track.uri, start_position)
+
+    async def get_lyrics(self, track: TrackInfo) -> str | None:
+        """Return the synced lyrics of the song."""
+        return await self._provider.get_lyrics(track.uri)
 
     async def stop(self, player_id: str) -> None:
         """Stop the player."""
