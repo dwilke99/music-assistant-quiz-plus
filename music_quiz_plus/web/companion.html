@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Musikquiz – Begleitbildschirm</title>
+<style>
+  :root {
+    --bg: #0f1020; --panel: #1b1d36; --text: #f4f4fb; --muted: #a3a6c7;
+    --accent: #7c5cff; --good: #3ecf8e; --bad: #ff6b6b; --gold: #ffc94d;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; overflow: hidden; }
+  body { display: flex; flex-direction: column; padding: 3vh 4vw; gap: 3vh; }
+  header { display: flex; justify-content: space-between; align-items: baseline; }
+  header h1 { margin: 0; font-size: 4.2vh; font-weight: 700; }
+  header .round { font-size: 3.6vh; color: var(--muted); }
+  main { flex: 1; display: grid; grid-template-columns: 1.6fr 1fr; gap: 3vw; min-height: 0; }
+  .stage { display: flex; flex-direction: column; align-items: center; justify-content: center;
+    background: var(--panel); border-radius: 3vh; padding: 4vh; text-align: center; gap: 3vh; min-height: 0; }
+  .side { background: var(--panel); border-radius: 3vh; padding: 3vh; display: flex; flex-direction: column; gap: 1.6vh; min-height: 0; overflow: hidden; }
+  .side h2 { margin: 0 0 1vh; font-size: 3vh; color: var(--muted); font-weight: 600; }
+  .player { display: flex; align-items: center; gap: 1.4vw; font-size: 3.2vh; padding: 1vh 1.2vw;
+    border-radius: 1.6vh; background: rgba(255,255,255,.04); }
+  .player .rank { width: 2.4em; color: var(--muted); }
+  .player .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .player .score { font-weight: 700; font-variant-numeric: tabular-nums; }
+  .player .delta { min-width: 3.2em; text-align: right; font-size: 2.6vh; }
+  .player.answered .name::after { content: " ✓"; color: var(--good); }
+  .player.correct { box-shadow: inset 0 0 0 .3vh var(--good); }
+  .player.wrong { opacity: .7; }
+  .big { font-size: 9vh; font-weight: 800; line-height: 1; }
+  .label { font-size: 3.4vh; color: var(--muted); }
+  .question { font-size: 4.4vh; font-weight: 600; max-width: 90%; }
+  .answer { font-size: 6vh; font-weight: 800; }
+  .sub { font-size: 3.4vh; color: var(--muted); }
+  .cover { width: 30vh; height: 30vh; border-radius: 2vh; object-fit: cover; box-shadow: 0 2vh 6vh rgba(0,0,0,.5); }
+  .ring { position: relative; width: 30vh; height: 30vh; }
+  .ring svg { width: 100%; height: 100%; transform: rotate(-90deg); }
+  .ring .num { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 11vh; font-weight: 800; font-variant-numeric: tabular-nums; }
+  .eq { display: flex; gap: 1vh; height: 8vh; align-items: flex-end; }
+  .eq span { width: 1.6vh; background: var(--accent); border-radius: 1vh; animation: eq 1s ease-in-out infinite; }
+  .eq span:nth-child(2) { animation-delay: -.2s } .eq span:nth-child(3) { animation-delay: -.4s }
+  .eq span:nth-child(4) { animation-delay: -.6s } .eq span:nth-child(5) { animation-delay: -.8s }
+  @keyframes eq { 0%,100% { height: 20% } 50% { height: 100% } }
+  .mask { font-size: 6vh; letter-spacing: .5vh; font-family: ui-monospace, Menlo, monospace; word-break: break-word; }
+  .options { display: grid; grid-template-columns: 1fr 1fr; gap: 1.4vh; width: 100%; }
+  .options div { background: rgba(255,255,255,.06); border-radius: 1.6vh; padding: 1.6vh; font-size: 3vh; }
+  .qr { width: 34vh; height: 34vh; background: #fff; border-radius: 2vh; padding: 1.4vh; }
+  .qr img { width: 100%; height: 100%; }
+  .podium { display: flex; align-items: flex-end; gap: 2vw; }
+  .podium div { display: flex; flex-direction: column; align-items: center; justify-content: flex-end;
+    width: 14vw; border-radius: 2vh 2vh 0 0; background: var(--accent); padding: 2vh 1vw; font-size: 3.2vh; font-weight: 700; }
+  .podium .p1 { height: 34vh; background: var(--gold); color: #222; }
+  .podium .p2 { height: 26vh; } .podium .p3 { height: 20vh; opacity: .85; }
+  .timeline { display: flex; gap: 1vw; flex-wrap: wrap; justify-content: center; font-size: 2.6vh; color: var(--muted); }
+  .timeline span { background: rgba(255,255,255,.06); border-radius: 1vh; padding: .6vh 1vw; }
+  .offline { position: fixed; right: 2vw; bottom: 2vh; font-size: 2.2vh; color: var(--bad); display: none; }
+</style>
+</head>
+<body>
+<header><h1 id="title">Musikquiz</h1><div class="round" id="round"></div></header>
+<main>
+  <section class="stage" id="stage"></section>
+  <aside class="side"><h2 id="sideTitle">Spieler</h2><div id="players"></div></aside>
+</main>
+<div class="offline" id="offline">Verbindung getrennt – verbinde neu …</div>
+<script>
+"use strict";
+const base = location.pathname.replace(/\/+$/, "");
+let state = { phase: "idle" };
+let clockOffset = 0; // server time minus local time, in seconds
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const serverNow = () => Date.now() / 1000 + clockOffset;
+const QUIZ_NAMES = { guess_the_song: "Guess the Song", music_timeline: "Music Timeline", trivia: "Music Trivia", title_reveal: "Title Reveal" };
+
+function apply(next) {
+  if (typeof next.server_time === "number") clockOffset = next.server_time - Date.now() / 1000;
+  state = next;
+  render();
+}
+
+function render() {
+  const s = state;
+  const round = s.current_round;
+  $("title").textContent = s.name || QUIZ_NAMES[s.quiz_type] || "Musikquiz";
+  $("round").textContent = round && s.round_count ? `Runde ${round.round_index + 1} von ${s.round_count}` : "";
+  renderPlayers(s);
+  const stage = $("stage");
+  if (s.phase === "idle" || s.phase === "closed") {
+    stage.innerHTML = `<div class="eq"><span></span><span></span><span></span><span></span><span></span></div>
+      <div class="question">Warte auf ein Musikquiz …</div>
+      <div class="sub">Starte ein Quiz in Music Assistant, dieser Bildschirm folgt automatisch.</div>`;
+  } else if (s.phase === "lobby") {
+    const qr = s.join_url ? `<div class="qr"><img src="${base}/join.svg?u=${encodeURIComponent(s.join_url)}" alt=""></div>` : "";
+    const start = s.auto_start_at ? `<div class="sub" id="countdown"></div>` : "";
+    stage.innerHTML = `${qr}<div class="question">Scanne den Code und mach mit!</div>
+      <div class="sub">${esc(QUIZ_NAMES[s.quiz_type] || "")}${s.preparing ? " · wird vorbereitet …" : ""}</div>${start}`;
+  } else if (s.phase === "answering" && round) {
+    let extra = "";
+    if (round.mask) extra += `<div class="mask">${round.mask.map((c) => (c === null ? "_" : esc(c))).join("")}</div>`;
+    if (round.options) extra += `<div class="options">${round.options.map((o) => `<div>${esc(o)}</div>`).join("")}</div>`;
+    if (round.timeline && round.timeline.length) {
+      extra += `<div class="timeline">${round.timeline.map((e) => `<span>${esc(e.year ?? "?")}</span>`).join("")}</div>`;
+    }
+    const answered = s.players.filter((p) => p.answered).length;
+    stage.innerHTML = `${round.question ? `<div class="question">${esc(round.question)}</div>` : `<div class="label">Hör genau hin …</div>`}
+      <div class="ring"><svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="45" fill="none" stroke="rgba(255,255,255,.1)" stroke-width="8"/>
+        <circle id="arc" cx="50" cy="50" r="45" fill="none" stroke="var(--accent)" stroke-width="8" stroke-linecap="round" stroke-dasharray="282.7" stroke-dashoffset="0"/></svg>
+        <div class="num" id="countdown"></div></div>
+      <div class="eq"><span></span><span></span><span></span><span></span><span></span></div>
+      ${extra}<div class="sub">${answered} von ${s.players.length} haben geantwortet</div>`;
+  } else if (s.phase === "reveal" && round) {
+    const cover = round.image_url ? `<img class="cover" src="${esc(round.image_url)}" alt="">` : "";
+    const entry = round.revealed_entry;
+    const year = entry && entry.year ? `<div class="sub">${esc(entry.year)}</div>` : "";
+    const correct = round.correct_option && !String(round.answer_label || "").startsWith(round.correct_option) ? `<div class="sub">Richtig: ${esc(round.correct_option)}</div>` : "";
+    const result = round.result ? `<div class="sub">${round.result.correct} von ${round.result.total} richtig</div>` : "";
+    const fastest = round.fastest && round.fastest.name ? `<div class="sub">Am schnellsten: ${esc(round.fastest.name)}</div>` : "";
+    stage.innerHTML = `${cover}<div class="answer">${esc(round.answer_label || "")}</div>${year}${correct}${result}${fastest}`;
+  } else if (s.phase === "finished") {
+    const top = [...s.players].sort((a, b) => b.score - a.score).slice(0, 3);
+    const order = [top[1], top[0], top[2]];
+    const cls = ["p2", "p1", "p3"];
+    stage.innerHTML = `<div class="question">Endstand</div><div class="podium">${order
+      .map((p, i) => (p ? `<div class="${cls[i]}"><span>${esc(p.name)}</span><span>${p.score}</span></div>` : ""))
+      .join("")}</div>`;
+  }
+  tick();
+}
+
+function renderPlayers(s) {
+  const revealed = s.phase === "reveal" || s.phase === "finished";
+  $("sideTitle").textContent = revealed || s.phase === "answering" ? "Punktestand" : "Spieler";
+  const players = [...(s.players || [])].sort((a, b) => b.score - a.score);
+  $("players").innerHTML = players
+    .map((p, i) => {
+      const classes = ["player"];
+      if (s.phase === "answering" && p.answered) classes.push("answered");
+      if (s.phase === "reveal" && p.correct === true) classes.push("correct");
+      if (s.phase === "reveal" && p.correct === false) classes.push("wrong");
+      const delta = s.phase === "reveal" && p.points ? `+${p.points}` : "";
+      return `<div class="${classes.join(" ")}"><span class="rank">${i + 1}.</span><span class="name">${esc(p.name)}</span>
+        <span class="delta">${delta}</span><span class="score">${p.score}</span></div>`;
+    })
+    .join("");
+}
+
+function tick() {
+  const el = $("countdown");
+  if (!el) return;
+  const round = state.current_round;
+  let target = null;
+  if (state.phase === "answering" && round) target = round.deadline;
+  if (state.phase === "lobby") target = state.auto_start_at;
+  if (!target) { el.textContent = ""; return; }
+  const left = Math.max(0, target - serverNow());
+  el.textContent = state.phase === "lobby" ? `Start in ${Math.ceil(left)} s` : Math.ceil(left);
+  const arc = $("arc");
+  if (arc && round && round.started_at) {
+    const total = Math.max(1, round.deadline - round.started_at);
+    arc.setAttribute("stroke-dashoffset", String(282.7 * (1 - left / total)));
+  }
+}
+setInterval(tick, 250);
+
+function connect() {
+  if (!window.EventSource) { poll(); return; }
+  const source = new EventSource(`${base}/events`);
+  source.onmessage = (ev) => { $("offline").style.display = "none"; apply(JSON.parse(ev.data)); };
+  source.onerror = () => { $("offline").style.display = "block"; };
+}
+
+async function poll() {
+  try {
+    const res = await fetch(`${base}/state`, { cache: "no-store" });
+    apply(await res.json());
+    $("offline").style.display = "none";
+  } catch (e) {
+    $("offline").style.display = "block";
+  }
+  setTimeout(poll, 1000);
+}
+
+render();
+connect();
+</script>
+</body>
+</html>

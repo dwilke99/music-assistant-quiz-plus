@@ -1,0 +1,18 @@
+{
+  "manifest": {
+    "description": "Companion screen for the Music Quiz that never shows the song or the answer options before the reveal."
+  },
+  "config_entries": {
+    "access_code": {
+      "label": "Access code for the companion screen",
+      "description": "Optional. With a code the screen is at http://<Music Assistant IP>:8097/quizplus/<code>, without one at .../quizplus/tv. Letters and digits only."
+    },
+    "show_options": {
+      "label": "Show the answer options on the screen",
+      "description": "Off: every player sees the options only on their phone. On: the screen shows them like the built-in present mode, which in Guess the Song means the song titles."
+    }
+  },
+  "page": {
+    "label": "Musikquiz Plus: TV screen"
+  }
+}
