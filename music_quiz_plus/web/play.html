@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<meta name="theme-color" content="#0f1020">
+<title>Musikquiz Plus</title>
+<style>
+  :root { --bg:#0f1020; --panel:#1b1d36; --text:#f4f4fb; --muted:#a3a6c7; --accent:#7c5cff; --good:#3ecf8e; --bad:#ff6b6b; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin:0; min-height:100vh; background:var(--bg); color:var(--text); font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    display:flex; flex-direction:column; padding:18px; gap:16px; }
+  header { display:flex; justify-content:space-between; align-items:baseline; }
+  header b { font-size:20px; } header span { color:var(--muted); }
+  .card { background:var(--panel); border-radius:18px; padding:20px; display:flex; flex-direction:column; gap:14px; }
+  h1 { margin:0; font-size:26px; } p { margin:0; color:var(--muted); font-size:17px; line-height:1.4; }
+  input { font:inherit; font-size:20px; padding:14px; border-radius:12px; border:0; background:#0b0c18; color:var(--text); width:100%; }
+  button { font:inherit; font-size:19px; font-weight:600; padding:15px; border-radius:14px; border:0; background:var(--accent); color:#fff; width:100%; }
+  button:disabled { opacity:.45; }
+  .ghost { background:rgba(255,255,255,.07); }
+  .grid { display:grid; grid-template-columns:repeat(4,1fr); gap:8px; }
+  .grid button { padding:14px 0; font-size:17px; background:rgba(255,255,255,.07); }
+  .grid button.sel { background:var(--accent); }
+  .opts { display:flex; flex-direction:column; gap:10px; }
+  .opts button { text-align:left; background:rgba(255,255,255,.07); font-weight:500; }
+  .opts button.sel { background:var(--accent); }
+  .opts button.right { background:var(--good); color:#062; } .opts button.wrong { background:var(--bad); }
+  .year { font-size:64px; font-weight:800; text-align:center; font-variant-numeric:tabular-nums; }
+  .count { font-size:44px; font-weight:800; text-align:center; font-variant-numeric:tabular-nums; }
+  .big { font-size:30px; font-weight:800; }
+  .pts { font-size:48px; font-weight:800; text-align:center; }
+  .err { color:var(--bad); font-size:16px; min-height:1em; }
+  .eq { display:flex; gap:6px; height:42px; align-items:flex-end; justify-content:center; }
+  .eq span { width:9px; background:var(--accent); border-radius:5px; animation:eq 1s ease-in-out infinite; }
+  .eq span:nth-child(2){animation-delay:-.2s}.eq span:nth-child(3){animation-delay:-.4s}.eq span:nth-child(4){animation-delay:-.6s}.eq span:nth-child(5){animation-delay:-.8s}
+  @keyframes eq { 0%,100%{height:20%} 50%{height:100%} }
+  .row { display:flex; justify-content:space-between; font-size:17px; padding:6px 0; border-bottom:1px solid rgba(255,255,255,.06); }
+</style>
+</head>
+<body>
+<header><b id="title">Musikquiz Plus</b><span id="score"></span></header>
+<div id="app" class="card"></div>
+<div class="err" id="err"></div>
+<script>
+"use strict";
+const base = location.pathname.replace(/\/+$/, "").replace(/\/play$/, "");
+const KEY = "quizplus-token:" + base;
+let token = localStorage.getItem(KEY) || "";
+let state = { phase: "idle" };
+let clockOffset = 0;
+let pickDecade = null, pickYear = null, sending = false, lastRoundKey = null;
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+const now = () => Date.now() / 1000 + clockOffset;
+const thisYear = new Date().getFullYear();
+
+async function post(path, body) {
+  const res = await fetch(`${base}/${path}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || "Das hat nicht geklappt.");
+  return data;
+}
+
+function apply(next) {
+  if (typeof next.server_time === "number") clockOffset = next.server_time - Date.now() / 1000;
+  state = next;
+  const round = state.current_round;
+  const key = round ? `${round.round_index}:${round.listen_started_at}` : null;
+  if (key !== lastRoundKey) { lastRoundKey = key; pickDecade = null; pickYear = null; }
+  render();
+}
+
+function render() {
+  const s = state, you = s.you, round = s.current_round, app = $("app");
+  $("title").textContent = s.name || "Musikquiz Plus";
+  $("score").textContent = you ? `${you.name} · ${you.score} Punkte` : "";
+  if (s.phase === "idle" || !s.phase) {
+    app.innerHTML = `<h1>Gerade läuft kein Spiel</h1><p>Sobald der Gastgeber ein Spiel startet, geht es hier los.</p>`;
+    return;
+  }
+  if (!you) {
+    app.innerHTML = `<h1>Mitspielen</h1><p>${s.quiz_type === "facts" ? "Hintergrundfragen" : "Jahr raten"}</p>
+      <input id="name" maxlength="20" placeholder="Dein Name" autocomplete="nickname">
+      <button id="join">Beitreten</button>`;
+    $("join").onclick = join;
+    $("name").onkeydown = (e) => { if (e.key === "Enter") join(); };
+    return;
+  }
+  if (s.phase === "lobby") {
+    app.innerHTML = `<h1>Du bist dabei!</h1><p>Warte, bis der Gastgeber startet. ${s.players.length} Spieler sind da.</p>
+      ${s.preparing ? `<p>Runden werden vorbereitet (${s.prepared}/${s.round_count}) …</p>` : ""}`;
+    return;
+  }
+  if (s.phase === "listening") {
+    app.innerHTML = `<h1>Hör gut zu …</h1><div class="eq"><span></span><span></span><span></span><span></span><span></span></div>
+      <div class="count" id="count"></div><p>Gleich kommt die Frage zum Song.</p>`;
+    tick(); return;
+  }
+  if (s.phase === "answering") {
+    if (you.answer !== undefined && you.answer !== null) {
+      const shown = s.quiz_type === "facts" ? esc(round.options[you.answer]) : esc(you.answer);
+      app.innerHTML = `<h1>Antwort gespeichert</h1><div class="${s.quiz_type === "facts" ? "big" : "year"}">${shown}</div>
+        <div class="count" id="count"></div><p>Warte auf die anderen …</p>`;
+      tick(); return;
+    }
+    if (s.quiz_type === "facts") renderQuestion(app, round); else renderYearPicker(app);
+    tick(); return;
+  }
+  if (s.phase === "reveal" && round) {
+    const pts = you.points || 0;
+    let detail = "";
+    if (s.quiz_type === "facts") {
+      detail = `<p><b>${esc(round.question)}</b></p><div class="opts">${round.options.map((o, i) => {
+        const cls = o === round.correct_option ? "right" : (i === you.answer ? "wrong" : "");
+        return `<button class="${cls}" disabled>${esc(o)}</button>`; }).join("")}</div><p>${esc(round.explanation || "")}</p>`;
+    } else {
+      detail = `<p>Richtig war <b>${esc(round.year)}</b>${you.answer ? `, du hattest ${esc(you.answer)}` : ""}.</p>`;
+    }
+    app.innerHTML = `<div class="pts" style="color:${pts ? "var(--good)" : "var(--muted)"}">+${pts}</div>
+      <p style="text-align:center"><b>${esc(round.answer_label)}</b></p>${detail}`;
+    return;
+  }
+  if (s.phase === "finished") {
+    const ranked = [...s.players].sort((a, b) => b.score - a.score);
+    const place = ranked.findIndex((p) => p.name === you.name) + 1;
+    app.innerHTML = `<h1>Platz ${place} von ${ranked.length}</h1>
+      ${ranked.map((p, i) => `<div class="row"><span>${i + 1}. ${esc(p.name)}</span><b>${p.score}</b></div>`).join("")}`;
+  }
+}
+
+function renderQuestion(app, round) {
+  app.innerHTML = `<div class="count" id="count"></div><h1 style="font-size:22px">${esc(round.question)}</h1>
+    <div class="opts">${round.options.map((o, i) => `<button data-i="${i}">${esc(o)}</button>`).join("")}</div>`;
+  app.querySelectorAll(".opts button").forEach((b) => { b.onclick = () => send(Number(b.dataset.i)); });
+}
+
+function renderYearPicker(app) {
+  // "vor 1950" opens 1900-1949 at once, every later decade its ten years
+  const decades = [1900];
+  for (let d = 1950; d <= thisYear; d += 10) decades.push(d);
+  const decadeLabel = (d) => (d === 1900 ? "vor 1950" : `${String(d).slice(2)}er`);
+  let years = "";
+  if (pickDecade !== null) {
+    const last = Math.min(pickDecade === 1900 ? 1949 : pickDecade + 9, thisYear);
+    const list = [];
+    for (let y = pickDecade; y <= last; y++) list.push(y);
+    years = `<div class="grid">${list.map((y) => `<button data-y="${y}" class="${y === pickYear ? "sel" : ""}">${y}</button>`).join("")}</div>`;
+  }
+  app.innerHTML = `<div class="count" id="count"></div><h1>Aus welchem Jahr ist der Song?</h1>
+    <div class="year">${pickYear ?? (pickDecade !== null ? decadeLabel(pickDecade) : "?")}</div>
+    <div class="grid">${decades.map((d) => `<button data-d="${d}" class="${d === pickDecade ? "sel" : ""}">${decadeLabel(d)}</button>`).join("")}</div>
+    ${years}<button id="send" ${pickYear ? "" : "disabled"}>${pickYear ? `${pickYear} abgeben` : "Jahr wählen"}</button>`;
+  app.querySelectorAll("[data-d]").forEach((b) => { b.onclick = () => { pickDecade = Number(b.dataset.d); pickYear = null; render(); }; });
+  app.querySelectorAll("[data-y]").forEach((b) => { b.onclick = () => { pickYear = Number(b.dataset.y); render(); }; });
+  $("send").onclick = () => send(pickYear);
+}
+
+async function join() {
+  const name = $("name").value.trim();
+  if (!name) return;
+  try {
+    const data = await post("play/join", { name, token });
+    token = data.token; localStorage.setItem(KEY, token); $("err").textContent = "";
+    connect();
+  } catch (e) { $("err").textContent = e.message; }
+}
+
+async function send(value) {
+  if (sending || value === null || value === undefined) return;
+  sending = true;
+  try { await post("play/answer", { token, value }); $("err").textContent = ""; }
+  catch (e) { $("err").textContent = e.message; }
+  finally { sending = false; }
+}
+
+function tick() {
+  const el = $("count"); const round = state.current_round;
+  if (!el || !round) return;
+  const target = state.phase === "listening" ? round.listen_until : round.deadline;
+  el.textContent = target ? Math.max(0, Math.ceil(target - now())) : "";
+}
+setInterval(tick, 250);
+
+let source = null;
+function connect() {
+  if (source) source.close();
+  if (!window.EventSource) { poll(); return; }
+  source = new EventSource(`${base}/play/events?token=${encodeURIComponent(token)}`);
+  source.onmessage = (ev) => { $("err").textContent = ""; apply(JSON.parse(ev.data)); };
+  source.onerror = () => { $("err").textContent = "Verbindung getrennt, verbinde neu …"; };
+}
+async function poll() {
+  try { const r = await fetch(`${base}/play/state?token=${encodeURIComponent(token)}`, { cache: "no-store" }); apply(await r.json()); }
+  catch (e) { $("err").textContent = "Keine Verbindung."; }
+  setTimeout(poll, 1000);
+}
+render();
+connect();
+</script>
+</body>
+</html>

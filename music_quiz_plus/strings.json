@@ -1,6 +1,6 @@
 {
   "manifest": {
-    "description": "Companion screen for the Music Quiz that never shows the song or the answer options before the reveal."
+    "description": "Companion TV screen, smart song snippets and new games (guess the year, AI background questions) for the Music Quiz."
   },
   "config_entries": {
     "access_code": {
@@ -10,9 +10,17 @@
     "show_options": {
       "label": "Show the answer options on the screen",
       "description": "Off: every player sees the options only on their phone. On: the screen shows them like the built-in present mode, which in Guess the Song means the song titles."
+    },
+    "smart_start_builtin": {
+      "label": "Smart snippet in the built-in Music Quiz",
+      "description": "Moves every round of the built-in Music Quiz to a recognisable part of its song (usually the first chorus), chosen from the audio analysis. Off: the built-in quiz starts at the beginning as usual."
+    },
+    "ai_engine": {
+      "label": "AI engine for background questions",
+      "description": "The AI that writes the questions of the game mode 'Hintergrundfragen'."
     }
   },
   "page": {
-    "label": "Musikquiz Plus: TV screen"
+    "label": "Musikquiz Plus"
   }
 }

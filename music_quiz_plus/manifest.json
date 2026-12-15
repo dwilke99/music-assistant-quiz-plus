@@ -2,16 +2,22 @@
   "type": "plugin",
   "domain": "music_quiz_plus",
   "name": "Musikquiz Plus",
-  "description": "Companion screen for the Music Quiz that never shows the song or the answer options before the reveal.",
-  "codeowners": ["@dwilke99"],
-  "provides": ["fun"],
-  "requirements": ["segno==1.6.6"],
+  "description": "Companion TV screen, smart song snippets and new games (guess the year, AI background questions) for the Music Quiz.",
+  "codeowners": [
+    "@dwilke99"
+  ],
+  "provides": [
+    "fun"
+  ],
+  "requirements": [
+    "segno==1.6.6"
+  ],
   "documentation": "https://github.com/dwilke99/music-assistant-quiz-plus",
   "multi_instance": false,
   "builtin": false,
   "icon": "television-play",
   "page": {
-    "label": "Musikquiz Plus: TV screen",
+    "label": "Musikquiz Plus",
     "scope": "players.read",
     "icon": "mdi-television-play"
   }

@@ -75,7 +75,7 @@ let clockOffset = 0; // server time minus local time, in seconds
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const serverNow = () => Date.now() / 1000 + clockOffset;
-const QUIZ_NAMES = { guess_the_song: "Guess the Song", music_timeline: "Music Timeline", trivia: "Music Trivia", title_reveal: "Title Reveal" };
+const QUIZ_NAMES = { guess_the_song: "Guess the Song", music_timeline: "Music Timeline", trivia: "Music Trivia", title_reveal: "Title Reveal", year_guess: "Jahr raten", facts: "Hintergrundfragen" };
 
 function apply(next) {
   if (typeof next.server_time === "number") clockOffset = next.server_time - Date.now() / 1000;
@@ -97,8 +97,11 @@ function render() {
   } else if (s.phase === "lobby") {
     const qr = s.join_url ? `<div class="qr"><img src="${base}/join.svg?u=${encodeURIComponent(s.join_url)}" alt=""></div>` : "";
     const start = s.auto_start_at ? `<div class="sub" id="countdown"></div>` : "";
-    stage.innerHTML = `${qr}<div class="question">Scanne den Code und mach mit!</div>
+    stage.innerHTML = `${qr}<div class="question">Scanne den Code und mach mit!</div>${s.source === "plus" && s.preparing ? `<div class="sub">Runden werden vorbereitet: ${s.prepared} von ${s.round_count}</div>` : ""}
       <div class="sub">${esc(QUIZ_NAMES[s.quiz_type] || "")}${s.preparing ? " · wird vorbereitet …" : ""}</div>${start}`;
+  } else if (s.phase === "listening" && round) {
+    stage.innerHTML = `<div class="label">Hör genau hin, gleich kommt die Frage …</div>${ring()}
+      <div class="eq"><span></span><span></span><span></span><span></span><span></span></div>`;
   } else if (s.phase === "answering" && round) {
     let extra = "";
     if (round.mask) extra += `<div class="mask">${round.mask.map((c) => (c === null ? "_" : esc(c))).join("")}</div>`;
@@ -107,20 +110,26 @@ function render() {
       extra += `<div class="timeline">${round.timeline.map((e) => `<span>${esc(e.year ?? "?")}</span>`).join("")}</div>`;
     }
     const answered = s.players.filter((p) => p.answered).length;
-    stage.innerHTML = `${round.question ? `<div class="question">${esc(round.question)}</div>` : `<div class="label">Hör genau hin …</div>`}
-      <div class="ring"><svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="45" fill="none" stroke="rgba(255,255,255,.1)" stroke-width="8"/>
-        <circle id="arc" cx="50" cy="50" r="45" fill="none" stroke="var(--accent)" stroke-width="8" stroke-linecap="round" stroke-dasharray="282.7" stroke-dashoffset="0"/></svg>
-        <div class="num" id="countdown"></div></div>
+    const prompt = round.question
+      ? `<div class="question">${esc(round.question)}</div>`
+      : `<div class="label">${s.quiz_type === "year_guess" ? "Aus welchem Jahr ist der Song?" : "Hör genau hin …"}</div>`;
+    stage.innerHTML = `${prompt}${ring()}
       <div class="eq"><span></span><span></span><span></span><span></span><span></span></div>
       ${extra}<div class="sub">${answered} von ${s.players.length} haben geantwortet</div>`;
   } else if (s.phase === "reveal" && round) {
     const cover = round.image_url ? `<img class="cover" src="${esc(round.image_url)}" alt="">` : "";
     const entry = round.revealed_entry;
-    const year = entry && entry.year ? `<div class="sub">${esc(entry.year)}</div>` : "";
+    const releaseYear = round.year || (entry && entry.year);
+    const year = releaseYear ? `<div class="${s.quiz_type === "year_guess" ? "big" : "sub"}">${esc(releaseYear)}</div>` : "";
+    const explanation = round.explanation ? `<div class="sub" style="max-width:90%">${esc(round.explanation)}</div>` : "";
+    const guesses = round.guesses && round.guesses.length
+      ? `<div class="timeline">${round.guesses.map((g) => `<span>${esc(g.name)}: ${esc(g.year)}${g.points ? ` (+${g.points})` : ""}</span>`).join("")}</div>` : "";
     const correct = round.correct_option && !String(round.answer_label || "").startsWith(round.correct_option) ? `<div class="sub">Richtig: ${esc(round.correct_option)}</div>` : "";
     const result = round.result ? `<div class="sub">${round.result.correct} von ${round.result.total} richtig</div>` : "";
     const fastest = round.fastest && round.fastest.name ? `<div class="sub">Am schnellsten: ${esc(round.fastest.name)}</div>` : "";
-    stage.innerHTML = `${cover}<div class="answer">${esc(round.answer_label || "")}</div>${year}${correct}${result}${fastest}`;
+    stage.innerHTML = s.quiz_type === "facts"
+      ? `<div class="question">${esc(round.question || "")}</div><div class="answer">${esc(round.correct_option || "")}</div>${explanation}<div class="sub">${esc(round.answer_label || "")}</div>${result}`
+      : `${cover}<div class="answer">${esc(round.answer_label || "")}</div>${year}${correct}${guesses}${result}${fastest}`;
   } else if (s.phase === "finished") {
     const top = [...s.players].sort((a, b) => b.score - a.score).slice(0, 3);
     const order = [top[1], top[0], top[2]];
@@ -132,9 +141,15 @@ function render() {
   tick();
 }
 
+function ring() {
+  return `<div class="ring"><svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="45" fill="none" stroke="rgba(255,255,255,.1)" stroke-width="8"/>
+    <circle id="arc" cx="50" cy="50" r="45" fill="none" stroke="var(--accent)" stroke-width="8" stroke-linecap="round" stroke-dasharray="282.7" stroke-dashoffset="0"/></svg>
+    <div class="num" id="countdown"></div></div>`;
+}
+
 function renderPlayers(s) {
   const revealed = s.phase === "reveal" || s.phase === "finished";
-  $("sideTitle").textContent = revealed || s.phase === "answering" ? "Punktestand" : "Spieler";
+  $("sideTitle").textContent = revealed || s.phase === "answering" || s.phase === "listening" ? "Punktestand" : "Spieler";
   const players = [...(s.players || [])].sort((a, b) => b.score - a.score);
   $("players").innerHTML = players
     .map((p, i) => {
@@ -154,14 +169,16 @@ function tick() {
   if (!el) return;
   const round = state.current_round;
   let target = null;
+  let from = round ? round.started_at : null;
   if (state.phase === "answering" && round) target = round.deadline;
+  if (state.phase === "listening" && round) { target = round.listen_until; from = round.listen_started_at; }
   if (state.phase === "lobby") target = state.auto_start_at;
   if (!target) { el.textContent = ""; return; }
   const left = Math.max(0, target - serverNow());
   el.textContent = state.phase === "lobby" ? `Start in ${Math.ceil(left)} s` : Math.ceil(left);
   const arc = $("arc");
-  if (arc && round && round.started_at) {
-    const total = Math.max(1, round.deadline - round.started_at);
+  if (arc && round && from) {
+    const total = Math.max(1, target - from);
     arc.setAttribute("stroke-dashoffset", String(282.7 * (1 - left / total)));
   }
 }

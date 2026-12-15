@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Musikquiz Plus – Spielleitung</title>
+<style>
+  :root { --bg:#0f1020; --panel:#1b1d36; --text:#f4f4fb; --muted:#a3a6c7; --accent:#7c5cff; --good:#3ecf8e; --bad:#ff6b6b; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; padding:20px; }
+  main { max-width:880px; margin:0 auto; display:flex; flex-direction:column; gap:16px; }
+  h1 { margin:0; font-size:26px; } h2 { margin:0 0 6px; font-size:18px; color:var(--muted); font-weight:600; }
+  .card { background:var(--panel); border-radius:16px; padding:18px; display:flex; flex-direction:column; gap:12px; }
+  .links { display:grid; grid-template-columns:auto 1fr; gap:16px; align-items:center; }
+  .links img { width:120px; height:120px; background:#fff; border-radius:10px; padding:6px; }
+  a { color:#b9a8ff; word-break:break-all; }
+  label { display:flex; flex-direction:column; gap:6px; font-size:15px; color:var(--muted); }
+  input, select { font:inherit; font-size:16px; padding:10px; border-radius:10px; border:0; background:#0b0c18; color:var(--text); }
+  .row { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:12px; }
+  .modes { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  .mode { background:rgba(255,255,255,.05); border-radius:12px; padding:12px; cursor:pointer; border:2px solid transparent; }
+  .mode.sel { border-color:var(--accent); } .mode b { display:block; color:var(--text); font-size:17px; margin-bottom:4px; }
+  .mode span { font-size:14px; color:var(--muted); }
+  .lists { max-height:260px; overflow:auto; display:flex; flex-direction:column; gap:4px; background:#0b0c18; border-radius:10px; padding:8px; }
+  .lists label { flex-direction:row; align-items:center; gap:10px; color:var(--text); font-size:15px; }
+  button { font:inherit; font-size:16px; font-weight:600; padding:12px 18px; border-radius:12px; border:0; background:var(--accent); color:#fff; cursor:pointer; }
+  button.ghost { background:rgba(255,255,255,.08); } button.danger { background:var(--bad); }
+  .buttons { display:flex; gap:10px; flex-wrap:wrap; }
+  .status { font-size:18px; } .muted { color:var(--muted); } .err { color:var(--bad); }
+  .players { display:flex; flex-wrap:wrap; gap:8px; } .players span { background:rgba(255,255,255,.06); border-radius:999px; padding:6px 12px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Musikquiz Plus</h1>
+  <section class="card">
+    <h2>Bildschirm und Handys</h2>
+    <div class="links"><img id="tvqr" alt="">
+      <div><div>Fernseher: <a id="tvlink" target="_blank"></a></div>
+      <div class="muted" style="margin-top:6px">Mitspieler: <a id="playlink" target="_blank"></a><br>Der Fernseher zeigt den QR-Code zum Mitmachen in der Lobby.</div></div></div>
+  </section>
+  <section class="card" id="setup"></section>
+  <section class="card" id="game" hidden></section>
+  <div class="err" id="err"></div>
+</main>
+<script>
+"use strict";
+const base = location.pathname.endsWith("/") ? location.pathname : location.pathname + "/";
+let options = null, host = null, mode = "year_guess", formReady = false;
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+const PHASES = { lobby:"Lobby: Mitspieler treten bei", listening:"Song läuft, Frage kommt gleich", answering:"Runde läuft", reveal:"Auflösung", finished:"Spiel beendet" };
+
+async function api(path, body) {
+  const res = await fetch(base + path, body === undefined ? { cache:"no-store" } : { method:"POST", headers:{ "Content-Type":"application/json" }, body:JSON.stringify(body) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Fehler ${res.status}`);
+  return data;
+}
+
+function renderSetup() {
+  const el = $("setup");
+  if (host && host.game) { el.hidden = true; return; }
+  el.hidden = false;
+  if (formReady) return;
+  if (!options) { el.innerHTML = `<p class="muted">Lade Player und Playlists …</p>`; return; }
+  formReady = true;
+  el.innerHTML = `<h2>Neues Spiel</h2>
+    <div class="modes">
+      <div class="mode" data-mode="year_guess"><b>Jahr raten</b><span>Song hören und auf dem Handy das Erscheinungsjahr wählen. Punkte nach Abstand.</span></div>
+      <div class="mode" data-mode="facts"><b>Hintergrundfragen</b><span>Song hören, danach eine KI-Frage zu Song oder Künstler.${options.ai_available ? "" : " <b style='display:inline;color:var(--bad)'>Erst in den Plugin-Einstellungen eine KI wählen.</b>"}</span></div>
+    </div>
+    <div class="row">
+      <label>Name<input id="name" value="Musikquiz Plus" maxlength="40"></label>
+      <label>Musik über<select id="player">${options.players.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join("")}</select></label>
+    </div>
+    <label>Playlists<div class="lists">${options.playlists.length ? options.playlists.map((p) => `<label><input type="checkbox" value="${esc(p.uri)}">${esc(p.name)}</label>`).join("") : "<span class='muted'>Keine Playlists in der Bibliothek.</span>"}</div></label>
+    <label>Weitere Quelle (optional, URI eines Albums, Künstlers oder einer Playlist)<input id="extra" placeholder="z. B. library://playlist/12"></label>
+    <div class="row">
+      <label>Runden<input id="rounds" type="number" min="1" max="50" value="10"></label>
+      <label>Antwortzeit (s)<input id="answer" type="number" min="5" max="120" value="30"></label>
+      <label id="listenWrap">Hörzeit vor der Frage (s)<input id="listen" type="number" min="5" max="90" value="20"></label>
+      <label>Startpunkt im Song<select id="snippet"><option value="smart">Intelligent (Refrain)</option><option value="middle">Mitte</option><option value="start">Anfang</option></select></label>
+      <label>Automatisch weiter nach (s, 0 = aus)<input id="auto" type="number" min="0" max="120" value="15"></label>
+    </div>
+    <div class="buttons"><button id="create">Spiel anlegen</button></div>`;
+  el.querySelectorAll(".mode").forEach((m) => { m.onclick = () => { mode = m.dataset.mode; markMode(); }; });
+  markMode();
+  $("create").onclick = create;
+}
+
+function markMode() {
+  document.querySelectorAll(".mode").forEach((m) => m.classList.toggle("sel", m.dataset.mode === mode));
+  const wrap = $("listenWrap"); if (wrap) wrap.style.display = mode === "facts" ? "" : "none";
+}
+
+async function create() {
+  const sources = [...document.querySelectorAll(".lists input:checked")].map((i) => i.value);
+  const body = {
+    mode, sources, extra_source: $("extra").value, name: $("name").value, player_id: $("player").value,
+    round_count: Number($("rounds").value), answer_seconds: Number($("answer").value), listen_seconds: Number($("listen").value),
+    snippet_mode: $("snippet").value, auto_advance_seconds: Number($("auto").value),
+  };
+  await act("create", body);
+}
+
+async function act(action, body = {}) {
+  try { host = await api("api/" + action, body); $("err").textContent = ""; }
+  catch (e) { $("err").textContent = e.message; }
+  render();
+}
+
+function renderGame() {
+  const el = $("game"), g = host && host.game;
+  if (!g) { el.hidden = true; return; }
+  el.hidden = false;
+  const round = g.current_round;
+  const roundText = round ? `Runde ${round.round_index + 1} von ${g.round_count}` : `${g.prepared} von ${g.round_count} Runden vorbereitet${g.preparing ? " …" : ""}`;
+  const buttons = [];
+  if (g.phase === "lobby") buttons.push(`<button data-a="start" ${g.prepared ? "" : "disabled"}>Spiel starten</button>`);
+  if (g.phase === "listening" || g.phase === "answering") buttons.push(`<button data-a="reveal">Jetzt auflösen</button>`);
+  if (g.phase === "reveal") buttons.push(`<button data-a="next">${round && round.round_index + 1 >= g.round_count && !g.preparing ? "Zum Endstand" : "Nächste Runde"}</button>`);
+  buttons.push(`<button class="${g.phase === "finished" ? "" : "danger"}" data-a="end">${g.phase === "finished" ? "Neues Spiel" : "Spiel beenden"}</button>`);
+  const reveal = g.phase === "reveal" && round ? `<div>Lösung: <b>${esc(round.answer_label)}</b>${round.year ? ` (${esc(round.year)})` : ""}${round.result ? ` · ${round.result.correct} von ${round.result.total} richtig` : ""}</div>` : "";
+  el.innerHTML = `<h2>${esc(g.name)} · ${g.quiz_type === "facts" ? "Hintergrundfragen" : "Jahr raten"}</h2>
+    <div class="status">${esc(PHASES[g.phase] || g.phase)} · ${roundText}</div>${reveal}
+    ${g.error ? `<div class="err">${esc(g.error)}</div>` : ""}
+    <div class="players">${g.players.length ? g.players.map((p) => `<span>${esc(p.name)} · ${p.score}${p.answered && g.phase === "answering" ? " ✓" : ""}</span>`).join("") : "<span class='muted'>Noch keine Mitspieler</span>"}</div>
+    <div class="buttons">${buttons.join("")}</div>`;
+  el.querySelectorAll("[data-a]").forEach((b) => { b.onclick = () => act(b.dataset.a); });
+}
+
+function render() {
+  if (host) {
+    $("tvlink").textContent = $("tvlink").href = host.companion_url;
+    $("playlink").textContent = $("playlink").href = host.play_url;
+    if (!$("tvqr").src) $("tvqr").src = base + "tv.svg";
+    if (!host.game) formReady = formReady && !!$("create");
+  }
+  renderSetup();
+  renderGame();
+}
+
+async function refresh() {
+  try { host = await api("api/state"); render(); } catch (e) { $("err").textContent = e.message; }
+  setTimeout(refresh, 1000);
+}
+api("api/options").then((o) => { options = o; render(); }).catch((e) => { $("err").textContent = e.message; });
+refresh();
+</script>
+</body>
+</html>

@@ -4,10 +4,19 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import TYPE_CHECKING
+import sys
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock, patch
 
 import aiohttp
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import make_mocked_request
 from music_assistant_models.enums import EventType
+from music_assistant_models.media_items import Track
+
+from music_quiz_plus.game import TrackInfo
 
 if TYPE_CHECKING:
     from music_assistant.mass import MusicAssistant
@@ -98,3 +107,119 @@ async def test_wrong_code_is_not_served(mass: MusicAssistant) -> None:
             assert response.status == 404
         async with session.get(f"{base}/geheim42/state") as response:
             assert response.status == 200
+
+
+# ---- the games of this plugin ----
+
+SONG = TrackInfo(uri="library://track/1", title="Take On Me", artist="a-ha", year=1985)
+
+
+def _plus(mass: MusicAssistant) -> Any:
+    """Return the loaded provider (the server imports it under its own package)."""
+    provider = mass.get_provider("music_quiz_plus")
+    assert provider is not None
+    return provider
+
+
+async def test_phone_players_join_and_guess_the_year(mass: MusicAssistant) -> None:
+    """A host creates a year game, phones join and answer, the TV follows."""
+    _quiz, url = await _setup(mass)
+    plus = _plus(mass)
+    played: list[tuple[str, str, float]] = []
+
+    async def load_tracks(_uris: list[str]) -> list[TrackInfo]:
+        return [SONG]
+
+    async def play_track(player_id: str, uri: str, start: float) -> None:
+        played.append((player_id, uri, start))
+
+    with (
+        patch.object(plus, "load_tracks", load_tracks),
+        patch.object(plus, "play_track", play_track),
+        patch.object(plus, "stop_player", AsyncMock()),
+    ):
+        await plus._host_action(
+            "create",
+            {
+                "mode": "year_guess",
+                "sources": ["library://playlist/1"],
+                "player_id": "receiver",
+                "round_count": 1,
+                "auto_advance_seconds": 0,
+            },
+        )
+        for _ in range(50):
+            if plus.engine.game and not plus.engine.game.preparing:
+                break
+            await asyncio.sleep(0.05)
+        async with aiohttp.ClientSession() as session:
+            async with session.get(f"{url}/play") as response:
+                assert "Mitspielen" in await response.text()
+            async with session.post(f"{url}/play/join", json={"name": "Dirk"}) as response:
+                token = (await response.json())["token"]
+            await plus._host_action("start", {})
+            assert played == [("receiver", SONG.uri, 0.0)]  # no duration: from the start
+            async with session.get(f"{url}/state") as response:
+                tv = await response.json()
+            assert tv["quiz_type"] == "year_guess" and tv["phase"] == "answering"
+            assert "Take On Me" not in json.dumps(tv)
+            async with session.post(
+                f"{url}/play/answer", json={"token": token, "value": 1984}
+            ) as response:
+                assert response.status == 200
+            async with session.get(f"{url}/play/state", params={"token": token}) as response:
+                phone = await response.json()
+        assert phone["phase"] == "reveal"
+        assert phone["you"]["points"] == 7
+        assert phone["current_round"]["answer_label"] == "Take On Me – a-ha"
+        await plus._host_action("end", {})
+
+
+async def test_host_page_serves_form_and_options(mass: MusicAssistant) -> None:
+    """The page in the app serves the host form and what it can choose from."""
+    await _setup(mass)
+    plus = _plus(mass)
+    page = await plus.handle_page_request(make_mocked_request("GET", "/"), "")
+    assert isinstance(page, web.FileResponse)
+    options = await plus.handle_page_request(
+        make_mocked_request("GET", "/api/options"), "api/options"
+    )
+    data = json.loads(options.body)  # type: ignore[attr-defined]
+    assert set(data) == {"players", "playlists", "ai_available"}
+    state = await plus.handle_page_request(make_mocked_request("GET", "/api/state"), "api/state")
+    assert json.loads(state.body)["companion_url"].endswith("/quizplus/tv")  # type: ignore[attr-defined]
+
+
+async def test_facts_game_needs_an_ai(mass: MusicAssistant) -> None:
+    """Without an AI engine the host is told to pick one first."""
+    await _setup(mass)
+    plus = _plus(mass)
+    with pytest.raises(Exception, match="KI"):
+        await plus._host_action(
+            "create", {"mode": "facts", "sources": ["x"], "player_id": "receiver"}
+        )
+
+
+async def test_builtin_round_moves_to_the_smart_start(mass: MusicAssistant) -> None:
+    """A new round of the built-in quiz is moved to the smart start of its song."""
+    await _setup(mass)
+    plus = _plus(mass)
+    track = Track(item_id="1", provider="library", name="Song", provider_mappings=set())
+    queue = SimpleNamespace(current_item=SimpleNamespace(media_item=track))
+    quiz = SimpleNamespace(_playback_session=SimpleNamespace(queue_id="venue"))
+    seek = AsyncMock()
+    state = {
+        "phase": "answering",
+        "answer_duration": 30,
+        "current_round": {"round_index": 0, "started_at": 5.0},
+    }
+    with (
+        patch.object(mass.player_queues, "get", return_value=queue),
+        patch.object(mass.player_queues, "seek", seek),
+        patch.object(plus, "snippet_start_for", AsyncMock(return_value=61.5)),
+        patch.object(sys.modules[type(plus).__module__], "BUILTIN_SEEK_DELAY", 0),
+    ):
+        plus._maybe_move_builtin_round(quiz, state)
+        plus._maybe_move_builtin_round(quiz, state)  # the same round only once
+        await asyncio.sleep(0.1)
+    seek.assert_awaited_once_with("venue", 61)
