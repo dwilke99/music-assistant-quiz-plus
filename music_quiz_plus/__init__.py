@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import hmac
 import json
 import secrets
@@ -941,9 +942,21 @@ def release_year(track: Track) -> int | None:
     return min(valid) if valid else None
 
 
+@functools.cache
+def _page(name: str) -> str:
+    """Return a page of the web folder with the shared style and script put in."""
+    page = (WEB_DIR / name).read_text(encoding="utf-8")
+    style = (WEB_DIR / "quiz.css").read_text(encoding="utf-8")
+    script = (WEB_DIR / "common.js").read_text(encoding="utf-8")
+    return page.replace("<!--QUIZ_CSS-->", f"<style>\n{style}</style>").replace(
+        "<!--COMMON_JS-->", f"<script>\n{script}</script>"
+    )
+
+
 async def _file(name: str) -> web.StreamResponse:
-    """Return a file of the web folder."""
-    return web.FileResponse(WEB_DIR / name, headers={"Cache-Control": "no-cache"})
+    """Return a page of the web folder."""
+    page = await asyncio.to_thread(_page, name)
+    return web.Response(text=page, content_type="text/html", headers={"Cache-Control": "no-cache"})
 
 
 def _json(data: Any, status: int = 200) -> web.Response:

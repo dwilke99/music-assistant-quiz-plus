@@ -171,3 +171,7 @@ pytest
 - `music_quiz_plus/scoring.py`: Punkte
 - `music_quiz_plus/web/`: Fernseher (`companion.html`), Handy (`play.html`), Spielleitung
   (`host.html`)
+
+## Symbole
+
+Die Symbole der Oberfläche stammen von [Lucide](https://lucide.dev) (ISC-Lizenz, Copyright Lucide Icons and Contributors).

@@ -4,207 +4,165 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Musikquiz – Begleitbildschirm</title>
+<!--QUIZ_CSS-->
 <style>
-  :root {
-    --bg: #0f1020; --panel: #1b1d36; --text: #f4f4fb; --muted: #a3a6c7;
-    --accent: #7c5cff; --good: #3ecf8e; --bad: #ff6b6b; --gold: #ffc94d;
-  }
-  * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
-    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; overflow: hidden; }
-  body { display: flex; flex-direction: column; padding: 3vh 4vw; gap: 3vh; }
-  header { display: flex; justify-content: space-between; align-items: baseline; }
-  header h1 { margin: 0; font-size: 4.2vh; font-weight: 700; }
-  header .round { font-size: 3.6vh; color: var(--muted); }
-  main { flex: 1; display: grid; grid-template-columns: 1.6fr 1fr; gap: 3vw; min-height: 0; }
-  .stage { display: flex; flex-direction: column; align-items: center; justify-content: center;
-    background: var(--panel); border-radius: 3vh; padding: 4vh; text-align: center; gap: 3vh; min-height: 0; }
-  .side { background: var(--panel); border-radius: 3vh; padding: 3vh; display: flex; flex-direction: column; gap: 1.6vh; min-height: 0; overflow: hidden; }
-  .side h2 { margin: 0 0 1vh; font-size: 3vh; color: var(--muted); font-weight: 600; }
-  .player { display: flex; align-items: center; gap: 1.4vw; font-size: 3.2vh; padding: 1vh 1.2vw;
-    border-radius: 1.6vh; background: rgba(255,255,255,.04); }
-  .player .rank { width: 2.4em; color: var(--muted); }
-  .player .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .player .score { font-weight: 700; font-variant-numeric: tabular-nums; }
-  .player .delta { min-width: 3.2em; text-align: right; font-size: 2.6vh; }
-  .player.answered .name::after { content: " ✓"; color: var(--good); }
-  .player.correct { box-shadow: inset 0 0 0 .3vh var(--good); }
-  .player.wrong { opacity: .7; }
-  .big { font-size: 9vh; font-weight: 800; line-height: 1; }
-  .label { font-size: 3.4vh; color: var(--muted); }
-  .question { font-size: 4.4vh; font-weight: 600; max-width: 90%; }
-  .answer { font-size: 6vh; font-weight: 800; }
-  .sub { font-size: 3.4vh; color: var(--muted); }
-  .cover { width: 30vh; height: 30vh; border-radius: 2vh; object-fit: cover; box-shadow: 0 2vh 6vh rgba(0,0,0,.5); }
-  .ring { position: relative; width: 30vh; height: 30vh; }
-  .ring svg { width: 100%; height: 100%; transform: rotate(-90deg); }
-  .ring .num { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 11vh; font-weight: 800; font-variant-numeric: tabular-nums; }
-  .eq { display: flex; gap: 1vh; height: 8vh; align-items: flex-end; }
-  .eq span { width: 1.6vh; background: var(--accent); border-radius: 1vh; animation: eq 1s ease-in-out infinite; }
-  .eq span:nth-child(2) { animation-delay: -.2s } .eq span:nth-child(3) { animation-delay: -.4s }
-  .eq span:nth-child(4) { animation-delay: -.6s } .eq span:nth-child(5) { animation-delay: -.8s }
-  @keyframes eq { 0%,100% { height: 20% } 50% { height: 100% } }
-  .mask { font-size: 6vh; letter-spacing: .5vh; font-family: ui-monospace, Menlo, monospace; word-break: break-word; }
-  .options { display: grid; grid-template-columns: 1fr 1fr; gap: 1.4vh; width: 100%; }
-  .options div { background: rgba(255,255,255,.06); border-radius: 1.6vh; padding: 1.6vh; font-size: 3vh; }
-  .qr { width: 34vh; height: 34vh; background: #fff; border-radius: 2vh; padding: 1.4vh; }
-  .qr img { width: 100%; height: 100%; }
-  .podium { display: flex; align-items: flex-end; gap: 2vw; }
-  .podium div { display: flex; flex-direction: column; align-items: center; justify-content: flex-end;
-    width: 14vw; border-radius: 2vh 2vh 0 0; background: var(--accent); padding: 2vh 1vw; font-size: 3.2vh; font-weight: 700; }
-  .podium .p1 { height: 34vh; background: var(--gold); color: #222; }
-  .podium .p2 { height: 26vh; } .podium .p3 { height: 20vh; opacity: .85; }
-  .timeline { display: flex; gap: 1vw; flex-wrap: wrap; justify-content: center; font-size: 2.6vh; color: var(--muted); }
-  .timeline span { background: rgba(255,255,255,.06); border-radius: 1vh; padding: .6vh 1vw; }
-  .teams { display: grid; grid-template-columns: 1fr 1fr; gap: 1vh; margin-bottom: 1.4vh; }
-  .teams div { display: flex; justify-content: space-between; border: .4vh solid; border-radius: 1.6vh; padding: 1vh 1vw; font-size: 3vh; }
-  .dot { width: 1.6vh; height: 1.6vh; border-radius: 50%; display: inline-block; margin-right: .8vw; flex: none; }
-  .offline { position: fixed; right: 2vw; bottom: 2vh; font-size: 2.2vh; color: var(--bad); display: none; }
+  /* Laid out for 1280 x 720 and scaled to the screen, like the dashboard of the Music Quiz. */
+  html, body { height: 100%; overflow: hidden; }
+  #screen { width: 1280px; height: 720px; padding: 28px 50px 34px; display: flex; flex-direction: column; gap: 22px; transform-origin: 0 0; }
+  header { display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; }
+  header h1 { font-size: 44px; line-height: 1.15; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  header .sub { font-size: 18px; font-weight: 700; letter-spacing: 3px; text-transform: uppercase; color: var(--muted-foreground); margin-top: 4px; }
+  .pill { background: var(--muted); border-radius: 999px; padding: 12px 26px; font-size: 21px; font-weight: 700; white-space: nowrap; color: var(--muted-foreground); }
+  main { flex: 1; min-height: 0; display: grid; grid-template-columns: 1.55fr 1fr; gap: 26px; }
+  main.single { grid-template-columns: 1fr; }
+  .card { min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+  .card-title { font-size: 16px; }
+  .stage { align-items: center; justify-content: center; text-align: center; gap: 18px; padding: 24px 30px; }
+  .ring { width: 170px; height: 170px; }
+  .ring .num { font-size: 40px; }
+  .ring.small { width: 120px; height: 120px; } .ring.small .num { font-size: 28px; }
+  .prompt { font-size: 28px; font-weight: 700; max-width: 95%; }
+  .label { font-size: 17px; color: var(--muted-foreground); }
+  .answer { font-size: 32px; font-weight: 700; }
+  .big-year { font-size: 72px; font-weight: 700; line-height: 1; color: var(--primary); font-variant-numeric: tabular-nums; }
+  .hints { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+  .hints .chip { font-size: 15px; padding: 4px 12px; }
+  .mask { font-size: 30px; letter-spacing: 6px; font-weight: 600; word-break: break-word; color: var(--muted-foreground); }
+  .options { width: 100%; }
+  .option { font-size: 18px; cursor: default; min-height: 54px; }
+  .cover { width: 190px; height: 190px; border-radius: 16px; object-fit: cover; box-shadow: 0 8px 30px rgba(0, 0, 0, 0.2); }
+  .guesses { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; max-width: 100%; }
+  .guesses .chip { font-size: 14px; padding: 3px 10px; }
+  .qr-card { align-items: center; justify-content: center; gap: 14px; }
+  .qr-card .card-title { color: var(--muted-foreground); font-weight: 500; }
+  .qr { width: 300px; height: 300px; background: #fff; border-radius: 14px; padding: 10px; }
+  .qr img { width: 100%; height: 100%; display: block; }
+  .players-head { font-size: 34px; font-weight: 700; margin-bottom: 12px; }
+  .players-head .count { color: var(--muted-foreground); }
+  .lobby-side { min-height: 0; overflow: hidden; }
+  .lobby-side .tiles { grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 0 !important; }
+  .lobby-side .tile { padding: 10px 12px; font-size: 18px; }
+  .final { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px; }
+  .final h2 { font-size: 38px; text-align: center; }
+  .final .card { width: 770px; max-height: 420px; }
+  .rank-row { font-size: 16px; padding: 8px 14px; }
+  .side-scroll { overflow: hidden; min-height: 0; }
 </style>
 </head>
 <body>
-<header><h1 id="title">Musikquiz</h1><div class="round" id="round"></div></header>
-<main>
-  <section class="stage" id="stage"></section>
-  <aside class="side"><h2 id="sideTitle">Spieler</h2><div id="players"></div></aside>
-</main>
-<div class="offline" id="offline">Verbindung getrennt – verbinde neu …</div>
+<div id="screen">
+  <header>
+    <div style="min-width:0"><h1 id="title">Musikquiz</h1><div class="sub" id="sub"></div></div>
+    <div class="pill" id="round" hidden></div>
+  </header>
+  <main id="main"></main>
+</div>
+<div class="offline" id="offline">Verbindung getrennt, verbinde neu …</div>
+<!--COMMON_JS-->
 <script>
 "use strict";
 const base = location.pathname.replace(/\/+$/, "");
 let state = { phase: "idle" };
-let clockOffset = 0; // server time minus local time, in seconds
+const SUBTITLES = {
+  idle: "Warte auf ein Musikquiz", closed: "Warte auf ein Musikquiz", lobby: "Warten auf weitere Spieler",
+  listening: "Viel Spaß mit dem Song!", answering: "Die Antworten sind jetzt verfügbar!",
+  reveal: "Das war der Song", finished: "Quiz beendet",
+};
 
-const $ = (id) => document.getElementById(id);
-const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const serverNow = () => Date.now() / 1000 + clockOffset;
-const QUIZ_NAMES = { guess_the_song: "Guess the Song", music_timeline: "Music Timeline", trivia: "Music Trivia", title_reveal: "Title Reveal", year_guess: "Jahr raten", facts: "Hintergrundfragen" };
+function fit() {
+  const scale = Math.min(innerWidth / 1280, innerHeight / 720);
+  const screen = $("screen");
+  screen.style.transform = `scale(${scale})`;
+  screen.style.marginLeft = `${(innerWidth - 1280 * scale) / 2}px`;
+}
+addEventListener("resize", fit);
 
 function apply(next) {
-  if (typeof next.server_time === "number") clockOffset = next.server_time - Date.now() / 1000;
+  syncClock(next);
   state = next;
   render();
 }
 
 function render() {
-  const s = state;
-  const round = s.current_round;
-  $("title").textContent = s.name || modeName(s) || "Musikquiz";
-  $("round").textContent = round && s.round_count ? `Runde ${round.round_index + 1} von ${s.round_count}` : "";
-  renderPlayers(s);
-  const stage = $("stage");
-  if (s.phase === "idle" || s.phase === "closed") {
-    stage.innerHTML = `<div class="eq"><span></span><span></span><span></span><span></span><span></span></div>
-      <div class="question">Warte auf ein Musikquiz …</div>
-      <div class="sub">Starte ein Quiz in Music Assistant, dieser Bildschirm folgt automatisch.</div>`;
-  } else if (s.phase === "lobby") {
-    const qr = s.join_url ? `<div class="qr"><img src="${base}/join.svg?u=${encodeURIComponent(s.join_url)}" alt=""></div>` : "";
-    const start = s.auto_start_at ? `<div class="sub" id="countdown"></div>` : "";
-    stage.innerHTML = `${qr}<div class="question">Scanne den Code und mach mit!</div>${s.source === "plus" && s.preparing ? `<div class="sub">Runden werden vorbereitet: ${s.prepared} von ${s.round_count}</div>` : ""}
-      <div class="sub">${esc(modeName(s))}${s.preparing ? " · wird vorbereitet …" : ""}</div>${start}`;
-  } else if (s.phase === "listening" && round) {
-    stage.innerHTML = `<div class="label">${s.quiz_type === "lyrics" ? "Hör genau hin, gleich stoppt die Musik …" : "Hör genau hin, gleich kommt die Frage …"}</div>${ring()}
-      <div class="eq"><span></span><span></span><span></span><span></span><span></span></div>`;
-  } else if (s.phase === "answering" && round) {
-    let extra = "";
-    if (round.mask) extra += `<div class="mask">${round.mask.map((c) => (c === null ? "_" : esc(c))).join("")}</div>`;
-    if (round.options) extra += `<div class="options">${round.options.map((o) => `<div>${esc(o)}</div>`).join("")}</div>`;
-    if (round.timeline && round.timeline.length) {
-      extra += `<div class="timeline">${round.timeline.map((e) => `<span>${esc(e.year ?? "?")}</span>`).join("")}</div>`;
-    }
-    const answered = s.players.filter((p) => p.answered).length;
-    let prompt = round.question
-      ? `<div class="question">${esc(round.question)}</div>`
-      : `<div class="label">${s.quiz_type === "year_guess" ? "Aus welchem Jahr ist der Song?" : "Hör genau hin …"}</div>`;
-    if (round.lead_in) prompt = `<div class="label">Wie geht es weiter?</div><div class="question">… ${esc(round.lead_in)}</div><div class="mask">${Array(round.answer_words).fill("____").join(" ")}</div>`;
-    if (round.stage) prompt = `<div class="label">Stufe ${round.stage.index + 1} von ${round.stage.count}: ${round.stage.seconds} Sekunden · ${round.stage.points} Punkte</div>` + prompt;
-    if (round.effect) prompt = `<div class="label">Effekt: <b>${esc(round.effect)}</b></div>` + prompt;
-    stage.innerHTML = `${prompt}${ring()}
-      <div class="eq"><span></span><span></span><span></span><span></span><span></span></div>
-      ${extra}<div class="sub">${answered} von ${s.players.length} haben geantwortet</div>`;
+  const s = state, round = s.current_round, main = $("main");
+  $("title").textContent = s.name || modeName(s);
+  $("sub").textContent = SUBTITLES[s.phase] || "";
+  $("round").textContent = roundLabel(s);
+  $("round").hidden = !roundLabel(s);
+  main.className = "";
+  if (s.phase === "lobby") {
+    const qr = s.join_url ? `<div class="qr"><img src="${base}/join.svg?u=${encodeURIComponent(s.join_url)}" alt=""></div>` : `<div class="icon-circle">${icon("qr-code")}</div>`;
+    const prep = s.preparing ? `<span class="chip">${icon("hourglass")}Runden werden vorbereitet: ${s.prepared} / ${s.round_count}</span>` : "";
+    const start = s.auto_start_at ? `<span class="chip primary">${icon("timer")}Start in <span data-count></span></span>` : "";
+    main.innerHTML = `<section class="card qr-card"><div class="card-title">Spieler einladen</div>${qr}<div class="hints"><span class="chip">${icon(modeIcon(s))}${esc(modeName(s))}</span>${prep}${start}</div></section>
+      <section class="lobby-side"><div class="players-head">Spieler <span class="count">(${s.players.length})</span></div>
+      ${s.players.length ? playerTiles(s) : `<p class="label">Scanne den Code und mach mit!</p>`}
+      ${s.teams && s.teams.length ? `<div class="card" style="margin-top:16px"><div class="card-title">Teams</div>${teamList(s)}</div>` : ""}</section>`;
+  } else if ((s.phase === "listening" || s.phase === "answering") && round) {
+    main.innerHTML = `<section class="card stage">${stageHtml(s, round)}</section>
+      <section class="card"><div class="card-title">${s.phase === "answering" ? `Erraten <span class="badge">${answeredCount(s)} / ${s.players.length}</span>` : `Rangliste <span class="count">(${s.players.length})</span>`}</div>
+      <div class="side-scroll">${s.phase === "answering" ? playerTiles(s, { answers: true }) : rankList(s)}${s.teams && s.teams.length ? teamList(s) : ""}</div></section>`;
   } else if (s.phase === "reveal" && round) {
-    const cover = round.image_url ? `<img class="cover" src="${esc(round.image_url)}" alt="">` : "";
-    const entry = round.revealed_entry;
-    const releaseYear = round.year || (entry && entry.year);
-    const year = releaseYear ? `<div class="${s.quiz_type === "year_guess" ? "big" : "sub"}">${esc(releaseYear)}</div>` : "";
-    const explanation = round.explanation ? `<div class="sub" style="max-width:90%">${esc(round.explanation)}</div>` : "";
-    const guesses = round.guesses && round.guesses.length
-      ? `<div class="timeline">${round.guesses.map((g) => `<span>${esc(g.name)}: ${g.year !== undefined ? esc(g.year) : `„${esc(g.text)}“`}${g.points ? ` (+${g.points})` : ""}</span>`).join("")}</div>` : "";
-    const correct = round.correct_option && !String(round.answer_label || "").startsWith(round.correct_option) ? `<div class="sub">Richtig: ${esc(round.correct_option)}</div>` : "";
-    const result = round.result ? `<div class="sub">${round.result.correct} von ${round.result.total} richtig</div>` : "";
-    const fastest = round.fastest && round.fastest.name ? `<div class="sub">Am schnellsten: ${esc(round.fastest.name)}</div>` : "";
-    stage.innerHTML = ["facts", "who_sings"].includes(s.quiz_type)
-      ? `<div class="question">${esc(round.question || "")}</div><div class="answer">${esc(round.correct_option || "")}</div>${explanation}<div class="sub">${esc(round.answer_label || "")}</div>${result}`
-      : s.quiz_type === "lyrics"
-      ? `<div class="label">… ${esc(round.lead_in || "")}</div><div class="answer">${esc(round.lyric_answer || "")}</div><div class="sub">${esc(round.answer_label || "")}</div>${guesses}${result}`
-      : `${cover}<div class="answer">${esc(round.answer_label || "")}</div>${year}${correct}${guesses}${result}${fastest}`;
+    main.innerHTML = `<section class="card stage">${revealHtml(s, round)}</section>
+      <section class="card"><div class="card-title">Rangliste <span class="count">(${s.players.length})</span></div>
+      <div class="side-scroll">${s.teams && s.teams.length ? teamList(s) : ""}${rankList(s, { delta: true })}</div></section>`;
   } else if (s.phase === "finished") {
-    const teams = s.teams && s.teams.length;
-    const top = [...(teams ? s.teams.map((t) => ({ name: `Team ${t.name}`, score: t.score })) : s.players)].sort((a, b) => b.score - a.score).slice(0, 3);
-    const order = [top[1], top[0], top[2]];
-    const cls = ["p2", "p1", "p3"];
-    stage.innerHTML = `<div class="question">Endstand</div><div class="podium">${order
-      .map((p, i) => (p ? `<div class="${cls[i]}"><span>${esc(p.name)}</span><span>${p.score}</span></div>` : ""))
-      .join("")}</div>`;
+    main.className = "single";
+    main.innerHTML = `<section class="final"><h2>${esc(winnerText(s))}</h2>
+      <div class="card"><div class="card-title">Rangliste <span class="count">(${s.players.length})</span></div>${s.teams && s.teams.length ? teamList(s) : ""}${rankList(s)}</div></section>`;
+  } else {
+    main.className = "single";
+    main.innerHTML = `<section class="card stage"><div class="icon-circle">${icon("music")}</div>
+      <div class="prompt">Warte auf ein Musikquiz</div>
+      <div class="label">Starte ein Quiz in Music Assistant, dieser Bildschirm folgt automatisch.</div>${eqHtml()}</section>`;
   }
-  tick();
+  tickTimers(state);
 }
 
-function ring() {
-  return `<div class="ring"><svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="45" fill="none" stroke="rgba(255,255,255,.1)" stroke-width="8"/>
-    <circle id="arc" cx="50" cy="50" r="45" fill="none" stroke="var(--accent)" stroke-width="8" stroke-linecap="round" stroke-dasharray="282.7" stroke-dashoffset="0"/></svg>
-    <div class="num" id="countdown"></div></div>`;
-}
-
-function modeName(s) {
-  return s.mode_label || QUIZ_NAMES[s.quiz_type] || "";
-}
-
-function renderPlayers(s) {
-  const revealed = s.phase === "reveal" || s.phase === "finished";
-  const teamOf = (p) => (s.teams && p.team !== undefined ? s.teams[p.team] : null);
-  const teams = s.teams && s.teams.length
-    ? `<div class="teams">${[...s.teams].sort((a, b) => b.score - a.score).map((t) => `<div style="border-color:${esc(t.color)}"><span>${esc(t.name)}</span><b>${t.score}</b></div>`).join("")}</div>` : "";
-  $("sideTitle").textContent = revealed || s.phase === "answering" || s.phase === "listening" ? "Punktestand" : "Spieler";
-  const players = [...(s.players || [])].sort((a, b) => b.score - a.score);
-  $("players").innerHTML = players
-    .map((p, i) => {
-      const classes = ["player"];
-      if (s.phase === "answering" && p.answered) classes.push("answered");
-      if (s.phase === "reveal" && p.correct === true) classes.push("correct");
-      if (s.phase === "reveal" && p.correct === false) classes.push("wrong");
-      const delta = s.phase === "reveal" && p.points ? `+${p.points}` : "";
-      const team = teamOf(p);
-      const dot = team ? `<i class="dot" style="background:${esc(team.color)}"></i>` : "";
-      return `<div class="${classes.join(" ")}"><span class="rank">${i + 1}.</span>${dot}<span class="name">${esc(p.name)}</span>
-        <span class="delta">${delta}</span><span class="score">${p.score}</span></div>`;
-    })
-    .join("");
-  if (teams) $("players").innerHTML = teams + $("players").innerHTML;
-}
-
-function tick() {
-  const el = $("countdown");
-  if (!el) return;
-  const round = state.current_round;
-  let target = null;
-  let from = round ? round.started_at : null;
-  if (state.phase === "answering" && round) target = round.deadline;
-  if (state.phase === "answering" && round && round.stage && round.stage.until) {
-    target = round.stage.until; from = target - round.stage.seconds - 4;
+function stageHtml(s, round) {
+  if (s.phase === "listening") {
+    return `<div class="hints">${roundHints(s)}</div>${ringHtml()}${eqHtml()}<div class="label">${esc(roundPrompt(s))} …</div>`;
   }
-  if (state.phase === "listening" && round) { target = round.listen_until; from = round.listen_started_at; }
-  if (state.phase === "lobby") target = state.auto_start_at;
-  if (!target) { el.textContent = ""; return; }
-  const left = Math.max(0, target - serverNow());
-  el.textContent = state.phase === "lobby" ? `Start in ${Math.ceil(left)} s` : Math.ceil(left);
-  const arc = $("arc");
-  if (arc && round && from) {
-    const total = Math.max(1, target - from);
-    arc.setAttribute("stroke-dashoffset", String(282.7 * (1 - left / total)));
-  }
+  let extra = "";
+  if (round.lead_in) extra += `<div class="label" style="font-size:22px">… ${esc(round.lead_in)}</div><div class="mask">${Array(round.answer_words || 1).fill("_____").join(" ")}</div>`;
+  if (round.mask) extra += `<div class="mask">${round.mask.map((c) => (c === null ? "_" : esc(c))).join("")}</div>`;
+  if (round.options) extra += `<div class="options">${round.options.map((o, i) => `<div class="option"><span class="key">${"ABCD"[i] || i + 1}</span>${esc(o)}</div>`).join("")}</div>`;
+  if (round.timeline && round.timeline.length) extra += `<div class="guesses">${round.timeline.map((e) => `<span class="chip">${esc(e.year ?? "?")}</span>`).join("")}</div>`;
+  const ring = round.options ? ringHtml("small") : ringHtml();
+  return `<div class="hints">${roundHints(s)}</div>${ring}<div class="prompt">${esc(roundPrompt(s))}</div>${extra}`;
 }
-setInterval(tick, 250);
+
+function revealHtml(s, round) {
+  const entry = round.revealed_entry;
+  const year = round.year || (entry && entry.year);
+  const result = round.result ? `<span class="chip">${icon("circle-check")}${round.result.correct} / ${round.result.total} richtig</span>` : "";
+  const fastest = round.fastest && round.fastest.name ? `<span class="chip">${icon("zap")}Am schnellsten: ${esc(round.fastest.name)}</span>` : "";
+  const guesses = round.guesses && round.guesses.length
+    ? `<div class="guesses">${round.guesses.map((g) => `<span class="chip${g.points ? " primary" : ""}">${esc(g.name)}: ${g.year !== undefined ? esc(g.year) : `„${esc(g.text)}“`}${g.points ? ` +${g.points}` : ""}</span>`).join("")}</div>` : "";
+  const facts = `<div class="hints">${result}${fastest}</div>`;
+  if (["facts", "who_sings"].includes(s.quiz_type)) {
+    return `<div class="label">${esc(round.question || "")}</div><div class="answer" style="color:var(--primary)">${esc(round.correct_option || "")}</div>
+      ${round.explanation ? `<div class="label">${esc(round.explanation)}</div>` : ""}<div class="answer" style="font-size:20px">${esc(round.answer_label || "")}</div>${facts}`;
+  }
+  if (s.quiz_type === "lyrics") {
+    return `<div class="label" style="font-size:20px">… ${esc(round.lead_in || "")}</div><div class="answer" style="color:var(--primary)">${esc(round.lyric_answer || "")}</div>
+      <div class="answer" style="font-size:20px">${esc(round.answer_label || "")}</div>${guesses}${facts}`;
+  }
+  const cover = round.image_url ? `<img class="cover" src="${esc(round.image_url)}" alt="">` : "";
+  const yearHtml = year ? (s.quiz_type === "year_guess" ? `<div class="big-year">${esc(year)}</div>` : `<div class="label">${esc(year)}</div>`) : "";
+  const correct = round.correct_option && !String(round.answer_label || "").startsWith(round.correct_option) ? `<div class="label">Richtig: <b>${esc(round.correct_option)}</b></div>` : "";
+  return `${cover}<div class="answer">${esc(round.answer_label || "")}</div>${yearHtml}${correct}${guesses}${facts}`;
+}
+
+function winnerText(s) {
+  const list = s.teams && s.teams.length ? s.teams.map((t) => ({ name: `Team ${t.name}`, score: t.score })) : s.players || [];
+  const ranked = [...list].sort((a, b) => b.score - a.score);
+  if (!ranked.length || ranked[0].score <= 0) return "Diesmal gab es keinen Gewinner";
+  const top = ranked.filter((p) => p.score === ranked[0].score);
+  return top.length > 1 ? `Unentschieden: ${top.map((p) => p.name).join(" und ")}` : `${ranked[0].name} gewinnt!`;
+}
+
+setInterval(() => tickTimers(state), 250);
 
 function connect() {
   if (!window.EventSource) { poll(); return; }
@@ -224,6 +182,7 @@ async function poll() {
   setTimeout(poll, 1000);
 }
 
+fit();
 render();
 connect();
 </script>

@@ -154,7 +154,10 @@ async def test_phone_players_join_and_guess_the_year(mass: MusicAssistant) -> No
             await asyncio.sleep(0.05)
         async with aiohttp.ClientSession() as session:
             async with session.get(f"{url}/play") as response:
-                assert "Mitspielen" in await response.text()
+                page = await response.text()
+                assert "Quiz beitreten" in page
+                assert "<!--COMMON_JS-->" not in page
+                assert "const ICONS" in page
             async with session.post(f"{url}/play/join", json={"name": "Dirk"}) as response:
                 token = (await response.json())["token"]
             await plus._host_action("start", {})
@@ -180,7 +183,9 @@ async def test_host_page_serves_form_and_options(mass: MusicAssistant) -> None:
     await _setup(mass)
     plus = _plus(mass)
     page = await plus.handle_page_request(make_mocked_request("GET", "/"), "")
-    assert isinstance(page, web.FileResponse)
+    assert isinstance(page, web.Response)
+    assert "Neues Spiel" in page.text
+    assert "--primary: #03a9f4" in page.text
     options = await plus.handle_page_request(
         make_mocked_request("GET", "/api/options"), "api/options"
     )
