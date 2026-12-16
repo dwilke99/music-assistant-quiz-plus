@@ -72,7 +72,9 @@ async def test_page_and_state(mass: MusicAssistant) -> None:
         assert TITLE not in body
         async with session.get(f"{url}/join.svg") as response:
             assert response.status == 200
-            assert "<svg" in await response.text()
+            svg = await response.text()
+            # an <img> only shows an SVG file that declares its namespace
+            assert svg.startswith("<svg") and 'xmlns="http://www.w3.org/2000/svg"' in svg
 
 
 async def test_events_stream(mass: MusicAssistant) -> None:
@@ -186,6 +188,8 @@ async def test_host_page_serves_form_and_options(mass: MusicAssistant) -> None:
     assert isinstance(page, web.Response)
     assert "Neues Spiel" in page.text
     assert "--primary: #03a9f4" in page.text
+    qr = await plus.handle_page_request(make_mocked_request("GET", "/tv.svg"), "tv.svg")
+    assert 'xmlns="http://www.w3.org/2000/svg"' in qr.text  # type: ignore[attr-defined]
     options = await plus.handle_page_request(
         make_mocked_request("GET", "/api/options"), "api/options"
     )

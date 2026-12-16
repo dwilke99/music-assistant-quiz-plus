@@ -42,6 +42,7 @@ import asyncio
 import contextlib
 import functools
 import hmac
+import io
 import json
 import secrets
 import time
@@ -977,7 +978,12 @@ def _qr_svg(text: str, scale: int) -> str:
     """Return a QR code as inline SVG."""
     import segno  # noqa: PLC0415 - only needed for QR codes
 
-    return str(segno.make(text, error="m").svg_inline(scale=scale, dark="#111", light="#fff"))
+    # served as a file for <img>: it needs the SVG namespace, which svg_inline() leaves out
+    out = io.BytesIO()
+    segno.make(text, error="m").save(
+        out, kind="svg", scale=scale, dark="#111", light="#fff", xmldecl=False
+    )
+    return out.getvalue().decode()
 
 
 async def _send_event(response: web.StreamResponse, state: dict[str, Any]) -> None:
