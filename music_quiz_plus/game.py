@@ -213,6 +213,7 @@ class Round:
     deadline: float | None = None
     answers: dict[str, Answer] = field(default_factory=dict)
     points: dict[str, int] = field(default_factory=dict)
+    ready: set[str] = field(default_factory=set)
 
 
 @dataclass
@@ -362,6 +363,24 @@ class QuizEngine:
 
     # ---- players ----
 
+    async def ready(self, token: str) -> None:
+        """
+        Mark a player ready for the next round; when all are, go on.
+
+        :param token: The player's token.
+        """
+        game = self._require_game()
+        if token not in game.players:
+            raise GameError("Du bist nicht im Spiel.")
+        if game.phase != Phase.REVEAL or game.current is None:
+            return
+        game_round = game.rounds[game.current]
+        game_round.ready.add(token)
+        if game_round.ready >= set(game.players):
+            await self._advance()
+            return
+        self._changed()
+
     def join(self, name: str, token: str | None = None, team: int | None = None) -> str:
         """
         Add a player, or welcome back one with a token; return the player's token.
@@ -449,6 +468,7 @@ class QuizEngine:
             if revealed and game_round is not None and game.phase == Phase.REVEAL:
                 entry["points"] = game_round.points.get(player.token, 0)
                 entry["correct"] = entry["points"] > 0
+                entry["ready"] = player.token in game_round.ready
             players.append(entry)
         state: dict[str, Any] = {
             "source": "plus",
@@ -482,6 +502,7 @@ class QuizEngine:
             you["answer"] = game_round.answers[token].value
         if game_round is not None and game.phase == Phase.REVEAL:
             you["points"] = game_round.points.get(token, 0)
+            you["ready"] = token in game_round.ready
         state["you"] = you
         return state
 

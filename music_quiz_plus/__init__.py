@@ -33,6 +33,7 @@ Where it is served:
       /quizplus/<code>/play/events  a player's state as server-sent events (?token=)
       /quizplus/<code>/play/join    POST {name, token?} -> {token}
       /quizplus/<code>/play/answer  POST {token, value}
+      /quizplus/<code>/play/ready   POST {token}, ready for the next round
       /quizplus/<code>/clip/<id>/Musikquiz.wav   a clip the player plays
 """
 
@@ -650,6 +651,7 @@ class MusicQuizPlus(PluginProvider):
             ("GET", "play/events"): lambda r: self._serve_events(r, r.query.get("token", "")),
             ("POST", "play/join"): self._post_join,
             ("POST", "play/answer"): self._post_answer,
+            ("POST", "play/ready"): self._post_ready,
         }
         if request.method in ("GET", "HEAD") and sub_path.startswith("clip/"):
             return self._get_clip(sub_path.split("/")[1] if sub_path.count("/") else "")
@@ -698,6 +700,15 @@ class MusicQuizPlus(PluginProvider):
             await self.engine.answer(str(body.get("token") or ""), body.get("value"))
         except GameError as err:
             return _json({"error": str(err) or "Ungültige Antwort."}, status=400)
+        return _json({"ok": True})
+
+    async def _post_ready(self, request: web.Request) -> web.StreamResponse:
+        """Mark a player ready for the next round."""
+        body = await _read_json(request)
+        try:
+            await self.engine.ready(str(body.get("token") or ""))
+        except GameError as err:
+            return _json({"error": str(err)}, status=400)
         return _json({"ok": True})
 
     async def _serve_events(self, request: web.Request, token: str | None) -> web.StreamResponse:

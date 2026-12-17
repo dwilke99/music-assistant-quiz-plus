@@ -135,7 +135,12 @@ function render() {
       : answered
       ? `<div class="result-box bad">${icon("circle-x")}<h2>Leider falsch</h2><span>${esc(mineText(s, round, you))}</span></div>`
       : `<div class="result-box">${icon("timer-off")}<h2>Die Zeit ist um</h2><span class="muted">Du hast diese Runde nicht beantwortet</span></div>`;
-    app.innerHTML = `${statusLine(s, "Die Auflösung")}${box}${card("Die Lösung", revealDetail(s, round, you))}${rankCard(s, { delta: true })}`;
+    const readyCount = s.players.filter((p) => p.ready).length;
+    const readyBtn = you.ready
+      ? `<div class="result-box">${icon("hourglass")}<span class="muted">Warte auf die anderen … ${readyCount} / ${s.players.length} bereit</span></div>`
+      : `<button class="btn block" id="ready">${icon("skip-forward")}Bereit für die nächste Runde</button>`;
+    app.innerHTML = `${statusLine(s, "Die Auflösung")}${box}${card("Die Lösung", revealDetail(s, round, you))}${rankCard(s, { delta: true })}${readyBtn}`;
+    if ($("ready")) $("ready").onclick = () => post("play/ready", { token }).catch((e) => { $("err").textContent = e.message; });
     return;
   }
   if (s.phase === "finished") {

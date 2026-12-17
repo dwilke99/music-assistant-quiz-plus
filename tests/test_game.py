@@ -510,3 +510,29 @@ async def test_who_sings_names_a_failing_ai() -> None:
     while engine.game.preparing:
         await asyncio.sleep(0.01)
     assert "Kein KI-Anbieter erreichbar" in (engine.game.error or "")
+
+
+async def test_next_round_starts_when_everyone_is_ready() -> None:
+    """After the reveal, the next round starts once every player tapped ready."""
+    songs = [TrackInfo(uri=f"s{i}", title=f"Song {i}", artist="A", year=1980 + i) for i in range(4)]
+    engine = QuizEngine(FakeBackend(tracks=songs), lambda: None, rng=random.Random(1))
+    await engine.create(
+        GameConfig(
+            mode=GameMode.YEAR_GUESS,
+            source_uris=["x"],
+            player_id="p",
+            round_count=2,
+            auto_advance_seconds=0,
+        )
+    )
+    while engine.game.preparing:
+        await asyncio.sleep(0.01)
+    anna, ben = engine.join("Anna"), engine.join("Ben")
+    await engine.start()
+    await engine.reveal()
+    await engine.ready(anna)
+    assert engine.game.current == 0
+    assert engine.player_state(anna)["you"]["ready"] is True
+    assert [p["ready"] for p in engine.public_state()["players"]] == [True, False]
+    await engine.ready(ben)
+    assert engine.game.current == 1

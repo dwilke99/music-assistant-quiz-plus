@@ -124,6 +124,7 @@ function render() {
   if (g.phase === "reveal" && round) {
     label = `Runde ${round.round_index + 1} Ergebnisse`;
     status = round.result && round.result.correct ? `${round.result.correct} von ${round.result.total} richtig` : "Diesmal hat es niemand richtig erkannt";
+    if (g.players.length) status += ` · ${g.players.filter((p) => p.ready).length} / ${g.players.length} bereit`;
   }
   if (g.phase === "lobby") status = g.players.length ? `${g.players.length} ${g.players.length === 1 ? "Spieler ist" : "Spieler sind"} dabei` : "Warten auf Mitspieler";
   let primary = "";

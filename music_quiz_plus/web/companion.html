@@ -139,7 +139,9 @@ function revealHtml(s, round) {
   const fastest = round.fastest && round.fastest.name ? `<span class="chip">${icon("zap")}Am schnellsten: ${esc(round.fastest.name)}</span>` : "";
   const guesses = round.guesses && round.guesses.length
     ? `<div class="guesses">${round.guesses.map((g) => `<span class="chip${g.points ? " primary" : ""}">${esc(g.name)}: ${g.year !== undefined ? esc(g.year) : `„${esc(g.text)}“`}${g.points ? ` +${g.points}` : ""}</span>`).join("")}</div>` : "";
-  const facts = `<div class="hints">${result}${fastest}</div>`;
+  const players = s.players || [];
+  const ready = players.length ? `<span class="chip">${icon("skip-forward")}${players.filter((p) => p.ready).length} / ${players.length} bereit</span>` : "";
+  const facts = `<div class="hints">${result}${fastest}${ready}</div>`;
   if (["facts", "who_sings"].includes(s.quiz_type)) {
     return `<div class="label">${esc(round.question || "")}</div><div class="answer" style="color:var(--primary)">${esc(round.correct_option || "")}</div>
       ${round.explanation ? `<div class="label">${esc(round.explanation)}</div>` : ""}<div class="answer" style="font-size:20px">${esc(round.answer_label || "")}</div>${facts}`;
