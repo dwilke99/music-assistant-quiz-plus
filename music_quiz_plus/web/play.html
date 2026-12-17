@@ -45,9 +45,16 @@
 "use strict";
 const base = location.pathname.replace(/\/+$/, "").replace(/\/play$/, "");
 const KEY = "quizplus-token:" + base;
-let token = localStorage.getItem(KEY) || "";
+// the phone remembers its player name, so it joins the next game by itself
+const NAME_KEY = "quizplus-name";
+const store = {
+  get: (k) => { try { return localStorage.getItem(k) || ""; } catch (e) { return ""; } },
+  set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* private mode */ } },
+};
+let token = store.get(KEY);
+let autoJoined = false;
 let state = { phase: "idle" };
-let pickDecade = null, pickYear = null, sending = false, lastRoundKey = null, pickTeam = null, typed = "", typedName = "";
+let pickDecade = null, pickYear = null, sending = false, lastRoundKey = null, pickTeam = null, typed = "", typedName = store.get(NAME_KEY);
 const CHOICE = ["facts", "who_sings", "intro_blitz", "effects"];
 const TYPED = { title_guess: "Songtitel", artist_guess: "Interpret" };
 const isChoice = (s) => CHOICE.includes(s.quiz_type);
@@ -67,6 +74,11 @@ function apply(next) {
   const round = state.current_round;
   const key = round ? `${round.round_index}:${round.listen_started_at}` : null;
   if (key !== lastRoundKey) { lastRoundKey = key; pickDecade = null; pickYear = null; typed = ""; }
+  if (state.phase === "idle" || !state.phase) autoJoined = false;
+  if (!state.you && state.phase === "lobby" && !autoJoined && store.get(NAME_KEY)) {
+    autoJoined = true;
+    join(store.get(NAME_KEY));
+  }
   // keep the text a player is typing: only redraw when something else changed
   const active = document.activeElement && document.activeElement.id;
   if (active === "words" && state.phase === "answering" && !(state.you && state.you.answer)) { tickTimers(state); return; }
@@ -96,12 +108,12 @@ function render() {
         <button class="btn block" id="join">${icon("log-in")}Quiz beitreten</button></section>`;
     bindTeams(app, (t) => { pickTeam = t; render(); });
     $("name").oninput = (e) => { typedName = e.target.value; };
-    $("join").onclick = join;
+    $("join").onclick = () => join();
     $("name").onkeydown = (e) => { if (e.key === "Enter") join(); };
     return;
   }
   if (s.phase === "lobby") {
-    app.innerHTML = `<section class="card center"><div class="icon-circle">${icon("circle-check")}</div><h1>Du bist dabei!</h1>
+    app.innerHTML = `<section class="card center"><div class="icon-circle">${icon("circle-check")}</div><h1>Du bist dabei!</h1><p class="muted">Du spielst als <b>${esc(you.name)}</b></p>
         <p class="muted">Warten auf den Moderator, bis das Quiz beginnt …</p>
         ${s.preparing ? `<span class="chip">${icon("hourglass")}Runden werden vorbereitet: ${s.prepared} / ${s.round_count}</span>` : ""}</section>
       ${s.teams && s.teams.length ? card("Dein Team", `<p class="muted" style="margin:4px 0 10px;font-size:14px">Tippen zum Wechseln</p>${teamPicker(s, you.team)}`) : ""}
@@ -230,13 +242,13 @@ function renderYearPicker(box) {
   $("send").onclick = () => send(pickYear);
 }
 
-async function join() {
-  const name = $("name").value.trim();
+async function join(remembered) {
+  const name = (remembered || ($("name") ? $("name").value : "")).trim();
   if (!name) return;
   try {
     const data = await post("play/join", { name, token, team: pickTeam });
-    token = data.token; localStorage.setItem(KEY, token); $("err").textContent = "";
-    $("name").blur();
+    token = data.token; store.set(KEY, token); store.set(NAME_KEY, name); $("err").textContent = "";
+    if ($("name")) $("name").blur();
     connect();
   } catch (e) { $("err").textContent = e.message; }
 }
