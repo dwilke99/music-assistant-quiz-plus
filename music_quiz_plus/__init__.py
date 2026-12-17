@@ -89,6 +89,7 @@ from .game import (
     AI_MODES,
     MODE_LABELS,
     Clip,
+    Difficulty,
     GameConfig,
     GameError,
     GameMode,
@@ -129,7 +130,7 @@ CLIP_FORMAT: Final = AudioFormat(
     content_type=ContentType.PCM_S16LE, sample_rate=44100, bit_depth=16, channels=2
 )
 # clips kept in memory: the running round's, the next one's and a few before
-MAX_CLIPS: Final = 6
+MAX_CLIPS: Final = 4
 CLIP_FILE: Final = "Musikquiz.wav"
 NO_CODE_SEGMENT: Final = "tv"
 KEEPALIVE_SECONDS: Final = 15.0
@@ -951,6 +952,7 @@ class MusicQuizPlus(PluginProvider):
             snippet_mode=SnippetMode(str(body.get("snippet_mode") or SnippetMode.SMART)),
             auto_advance_seconds=int(body.get("auto_advance_seconds") or 0),
             teams=int(body.get("teams") or 0),
+            difficulty=Difficulty(str(body.get("difficulty") or Difficulty.EASY)),
             **(
                 {"effects": tuple(str(e) for e in effects)}
                 if isinstance(effects, list) and effects

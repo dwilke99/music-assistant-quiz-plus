@@ -208,7 +208,7 @@ function openSetup() {
   wiz = {
     step: 0, mode: "year_guess", sources: new Set(), names: {}, found: [], searching: false, extra: "", search: "", name: "Musikquiz Plus",
     player: options.players[0] ? options.players[0].id : "", teams: 0, rounds: 10, answer: 30, listen: 20,
-    snippet: "smart", auto: 15, effects: new Set(DEFAULT_EFFECTS),
+    snippet: "smart", auto: 15, effects: new Set(DEFAULT_EFFECTS), difficulty: "easy",
   };
   renderSetup();
 }
@@ -310,9 +310,12 @@ function stepSettings() {
   if (!["intro_blitz", "lyrics"].includes(wiz.mode)) {
     fields.push(`<label class="field">Startpunkt im Song<select class="input" id="snippet">${[["smart", "Intelligent (Refrain)"], ["middle", "Mitte"], ["start", "Anfang"]].map(([v, l]) => `<option value="${v}" ${wiz.snippet === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>`);
   }
+  const levels = [["easy", "Leicht", "4 Antworten zur Auswahl"], ["medium", "Mittel", "6 Antworten zur Auswahl"], ["hard", "Schwer", "Titel und Interpret eintippen, sonst 8 Antworten"]];
+  const difficulty = `<div class="section-title">${icon("target")}Schwierigkeit</div><div class="chips">${levels.map(([v, l]) => `<button class="btn outline ${wiz.difficulty === v ? "sel" : ""}" data-level="${v}">${l}</button>`).join("")}</div>
+    <p class="muted" style="font-size:13px;margin-top:6px">${esc((levels.find((l) => l[0] === wiz.difficulty) || levels[0])[2])}. Gilt für Titel raten, Interpret raten, Intro-Blitz, Verfremdet und Gemischt.</p>`;
   const teams = `<div class="section-title">${icon("users")}Teams</div><div class="chips">${[[0, "Jeder für sich"], [2, "2 Teams"], [3, "3 Teams"], [4, "4 Teams"]].map(([v, l]) => `<button class="btn outline ${wiz.teams === v ? "sel" : ""}" data-teams="${v}">${l}</button>`).join("")}</div>`;
   const effects = ["effects", "mixed"].includes(wiz.mode) ? `<div class="section-title">${icon("audio-waveform")}Effekte</div><div class="chips">${options.effects.map((e) => `<button class="btn outline ${wiz.effects.has(e.key) ? "sel" : ""}" data-effect="${esc(e.key)}">${esc(e.label)}</button>`).join("")}</div>` : "";
-  return `<div class="fields">${fields.join("")}</div>${effects}${teams}`;
+  return `<div class="fields">${fields.join("")}</div>${difficulty}${effects}${teams}`;
 }
 
 function stepPlayback() {
@@ -328,6 +331,7 @@ function stepSummary() {
   const player = options.players.find((p) => p.id === wiz.player);
   const rows = [
     ["Spielart", mode ? mode.label : wiz.mode], ["Musik", names.join(", ")], ["Runden", wiz.rounds], ["Antwortzeit", `${wiz.answer} s`],
+    ["Schwierigkeit", { easy: "Leicht", medium: "Mittel", hard: "Schwer" }[wiz.difficulty]],
     ["Teams", wiz.teams ? `${wiz.teams} Teams` : "Jeder für sich"], ["Musik über", player ? player.name : ""],
     ["Automatisch weiter", wiz.auto ? `nach ${wiz.auto} s` : "aus"],
   ];
@@ -363,6 +367,7 @@ function bindStep() {
   if ($("snippet")) $("snippet").onchange = (e) => { wiz.snippet = e.target.value; };
   if ($("player")) $("player").onchange = (e) => { wiz.player = e.target.value; refreshGo(); };
   if ($("name")) $("name").oninput = (e) => { wiz.name = e.target.value; refreshGo(); };
+  body.querySelectorAll("[data-level]").forEach((b) => { b.onclick = () => { wiz.difficulty = b.dataset.level; renderSetup(); }; });
   body.querySelectorAll("[data-teams]").forEach((b) => { b.onclick = () => { wiz.teams = Number(b.dataset.teams); renderSetup(); }; });
   body.querySelectorAll("[data-effect]").forEach((b) => {
     b.onclick = () => { const k = b.dataset.effect; if (wiz.effects.has(k)) wiz.effects.delete(k); else wiz.effects.add(k); renderSetup(); };
@@ -373,7 +378,7 @@ async function create() {
   const body = {
     mode: wiz.mode, sources: [...wiz.sources], extra_source: wiz.extra, name: wiz.name, player_id: wiz.player,
     round_count: wiz.rounds, answer_seconds: wiz.answer, listen_seconds: wiz.listen, snippet_mode: wiz.snippet,
-    auto_advance_seconds: wiz.auto, teams: wiz.teams, effects: [...wiz.effects],
+    auto_advance_seconds: wiz.auto, teams: wiz.teams, effects: [...wiz.effects], difficulty: wiz.difficulty,
   };
   try {
     host = await api("api/create", body); syncClock(host);

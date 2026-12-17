@@ -63,7 +63,7 @@ let state = { phase: "idle" };
 let pickDecade = null, pickYear = null, sending = false, lastRoundKey = null, pickTeam = null, typed = "", typedName = store.get(NAME_KEY);
 const CHOICE = ["facts", "who_sings", "intro_blitz", "effects"];
 const TYPED = { title_guess: "Songtitel", artist_guess: "Interpret" };
-const isChoice = (s) => CHOICE.includes(s.quiz_type);
+const isChoice = (s) => CHOICE.includes(s.quiz_type) || !!(s.current_round && s.current_round.options && s.current_round.options.length);
 const thisYear = new Date().getFullYear();
 document.querySelector(".logo").innerHTML = icon("music");
 
@@ -201,7 +201,7 @@ function revealDetail(s, round, you) {
       return `<button class="option ${cls}" disabled><span class="key">${"ABCD"[i] || i + 1}</span>${esc(o)}</button>`; }).join("")}</div>
       ${round.explanation ? `<p class="muted" style="margin-top:10px">${esc(round.explanation)}</p>` : ""}<div style="margin-top:12px">${line}</div>`;
   }
-  if (TYPED[s.quiz_type]) return `<p class="muted" style="margin:10px 0 4px">${esc(TYPED[s.quiz_type])}</p><p style="font-weight:700;font-size:20px;color:var(--primary)">${esc(round.text_answer || "")}</p><div style="margin-top:12px">${line}</div>`;
+  if (TYPED[s.quiz_type] && !isChoice(s)) return `<p class="muted" style="margin:10px 0 4px">${esc(TYPED[s.quiz_type])}</p><p style="font-weight:700;font-size:20px;color:var(--primary)">${esc(round.text_answer || "")}</p><div style="margin-top:12px">${line}</div>`;
   if (s.quiz_type === "lyrics") return `<p class="muted" style="margin:10px 0 4px">… ${esc(round.lead_in || "")}</p><p style="font-weight:700;font-size:18px;color:var(--primary)">${esc(round.lyric_answer || "")}</p><div style="margin-top:12px">${line}</div>`;
   return `<div class="year" style="margin-top:6px">${esc(round.year || "")}</div>${line}`;
 }

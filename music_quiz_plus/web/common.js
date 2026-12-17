@@ -133,8 +133,8 @@ const MODE_TEXT = {
   intro_blitz: "2, dann 5, dann 10 Sekunden vom Songanfang. Wer früher richtig tippt, bekommt mehr Punkte.",
   effects: "Der Song läuft rückwärts, schneller, als Mickymaus oder nur mit Bass. Welcher Song ist es?",
   lyrics: "Die Musik stoppt mitten im Text, alle tippen die nächsten Worte.",
-  title_guess: "Song hören und den Titel eintippen. Kleine Tippfehler zählen nicht.",
-  artist_guess: "Song hören und eintippen, wer ihn singt. Kleine Tippfehler zählen nicht.",
+  title_guess: "Song hören und den Titel erraten: aus 4 oder 6 Antworten wählen oder, auf Schwer, eintippen.",
+  artist_guess: "Song hören und erraten, wer singt: aus 4 oder 6 Antworten wählen oder, auf Schwer, eintippen.",
   mixed: "Jede Runde eine andere Spielart: Titel, Interpret, Jahr, Intro-Blitz, Verfremdet und Lyrics.",
 };
 

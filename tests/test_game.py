@@ -13,6 +13,7 @@ from music_quiz_plus.game import (
     INTRO_POINTS,
     INTRO_STAGES,
     Clip,
+    Difficulty,
     GameConfig,
     GameError,
     GameMode,
@@ -121,7 +122,8 @@ async def test_year_game_from_lobby_to_end() -> None:
     await engine.start()
     assert engine.game is not None and engine.game.phase == Phase.ANSWERING
     player_id, _uri, clip = backend.clips[0]
-    assert player_id == "receiver" and clip.start == 42.0 and clip.duration == 40.0
+    # the clip runs a minute past the answer time, so the song goes on at the reveal
+    assert player_id == "receiver" and clip.start == 42.0 and clip.duration == 100.0
     assert not backend.played  # the song itself only plays at the reveal
     year = engine.game.rounds[0].track.year
     assert year is not None
@@ -139,7 +141,7 @@ async def test_year_game_from_lobby_to_end() -> None:
         "Ben": 5,
     }
     assert engine.player_state(ben)["you"]["points"] == 5
-    assert backend.played and backend.played[-1][2] == 42.0  # plays on from the snippet
+    assert not backend.played  # the clip plays on, no switch to the song itself
 
     await engine.next()
     await engine.reveal()
@@ -545,7 +547,12 @@ async def test_title_and_artist_rounds_take_typed_answers() -> None:
         engine = QuizEngine(FakeBackend(tracks=songs), lambda: None, rng=random.Random(2))
         await engine.create(
             GameConfig(
-                mode=mode, source_uris=["x"], player_id="p", round_count=1, auto_advance_seconds=0
+                mode=mode,
+                source_uris=["x"],
+                player_id="p",
+                round_count=1,
+                auto_advance_seconds=0,
+                difficulty=Difficulty.HARD,
             )
         )
         while engine.game.preparing:
@@ -679,3 +686,29 @@ async def test_final_state_has_each_players_record() -> None:
     anna_state, ben_state = state["players"]
     assert (anna_state["right"], anna_state["rounds"]) == (2, 2) and "fastest" in anna_state
     assert ben_state["right"] == 0 and "fastest" not in ben_state
+
+
+async def test_title_and_artist_offer_options_by_difficulty() -> None:
+    """Easy gives four options, medium six; the right one scores."""
+    songs = [TrackInfo(uri=f"s{i}", title=f"Song {i}", artist=f"Band {i}") for i in range(10)]
+    for difficulty, count in ((Difficulty.EASY, 4), (Difficulty.MEDIUM, 6)):
+        engine = QuizEngine(FakeBackend(tracks=songs), lambda: None, rng=random.Random(5))
+        await engine.create(
+            GameConfig(
+                mode=GameMode.ARTIST,
+                source_uris=["x"],
+                player_id="p",
+                round_count=1,
+                auto_advance_seconds=0,
+                difficulty=difficulty,
+            )
+        )
+        while engine.game.preparing:
+            await asyncio.sleep(0.01)
+        anna = engine.join("Anna")
+        await engine.start()
+        game_round = engine.game.rounds[0]
+        options = engine.public_state()["current_round"]["options"]
+        assert len(options) == count and game_round.track.artist in options
+        await engine.answer(anna, game_round.question.correct_index)
+        assert engine.public_state()["players"][0]["points"] > 0

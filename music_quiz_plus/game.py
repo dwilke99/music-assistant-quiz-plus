@@ -25,8 +25,8 @@ one. ``on_change`` is called after every change of the state, e.g. to push it to
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import contextlib
+import dataclasses
 import itertools
 import logging
 import random
@@ -74,6 +74,10 @@ INTRO_POINTS: Final = (10, 6, 3)
 INTRO_GAP: Final = 4.0
 # seconds the clip of a round plays longer than the answering time, for slow players
 CLIP_SLACK: Final = 10.0
+# how long a clip plays on after the reveal, so the song goes on without a break
+REVEAL_TAIL: Final = 60.0
+# the least clip left at the reveal to keep playing it rather than the song itself
+PLAY_ON_MIN: Final = 15.0
 # seconds a player needs to start a clip, added to the listening time of 'Lyrics ergänzen'
 START_DELAY: Final = 1.5
 TEAMS: Final = (
@@ -115,6 +119,10 @@ CHOICE_MODES: Final = frozenset(
 )
 # modes that need the AI engine
 AI_MODES: Final = frozenset({GameMode.FACTS, GameMode.WHO_SINGS})
+# modes whose clip is the song itself from its start position, so it can play on at the reveal
+PLAY_ON_MODES: Final = frozenset(
+    {GameMode.YEAR_GUESS, GameMode.FACTS, GameMode.WHO_SINGS, GameMode.TITLE, GameMode.ARTIST}
+)
 # modes where the players type the answer
 TEXT_MODES: Final = frozenset({GameMode.LYRICS, GameMode.TITLE, GameMode.ARTIST})
 # the modes a mixed game picks from, round by round; the AI modes stay out, as they are slow
@@ -126,6 +134,19 @@ MIXED_MODES: Final = (
     GameMode.EFFECTS,
     GameMode.LYRICS,
 )
+
+
+class Difficulty(StrEnum):
+    """How hard the answers are to find."""
+
+    EASY = "easy"
+    MEDIUM = "medium"
+    HARD = "hard"
+
+
+# options of the multiple-choice modes the game makes itself, by difficulty; titles and
+# artists are typed on hard
+CHOICE_COUNT: Final = {Difficulty.EASY: 4, Difficulty.MEDIUM: 6, Difficulty.HARD: 8}
 
 
 class Phase(StrEnum):
@@ -185,6 +206,7 @@ class GameConfig:
     language: str = "Deutsch"
     teams: int = 0
     effects: tuple[str, ...] = DEFAULT_EFFECTS
+    difficulty: Difficulty = Difficulty.EASY
 
     def validate(self) -> None:
         """Raise GameError for settings out of range."""
@@ -235,6 +257,8 @@ class Round:
     answers: dict[str, Answer] = field(default_factory=dict)
     points: dict[str, int] = field(default_factory=dict)
     ready: set[str] = field(default_factory=set)
+    # until when the clip of the round plays, None when the song itself plays
+    clip_until: float | None = None
 
 
 @dataclass
@@ -451,7 +475,7 @@ class QuizEngine:
             raise GameError("Du hast schon geantwortet.")
         mode = game_round.mode
         checked: int | str
-        if mode in TEXT_MODES:
+        if mode in TEXT_MODES and game_round.question is None:
             checked = " ".join(str(value or "").split())[:MAX_TEXT_ANSWER]
             if not checked:
                 raise GameError("Bitte eine Antwort eintippen.")
@@ -548,6 +572,7 @@ class QuizEngine:
             "auto_advance_seconds": game.config.auto_advance_seconds,
             "player_id": game.config.player_id,
             "teams": game.config.teams,
+            "difficulty": game.config.difficulty.value,
         }
         state["auto_advance_at"] = game.auto_advance_at
         return state
@@ -636,9 +661,9 @@ class QuizEngine:
         if game_round.lyric is not None and game.phase != Phase.LISTENING:
             state["lead_in"] = game_round.lyric.lead_in
             state["answer_words"] = len(game_round.lyric.answer.split())
-        if mode == GameMode.TITLE:
+        if mode == GameMode.TITLE and question is None:
             state["question"] = "Wie heißt der Song?"
-        if mode == GameMode.ARTIST:
+        if mode == GameMode.ARTIST and question is None:
             state["question"] = "Wer singt das?"
         if not revealed:
             return state
@@ -802,6 +827,7 @@ class QuizEngine:
                         track.label,
                         [t.label for t in tracks if t.uri != track.uri],
                         rng=self._rng,
+                        option_count=CHOICE_COUNT[config.difficulty],
                     )
                     if game_round.question is None:
                         continue
@@ -814,6 +840,25 @@ class QuizEngine:
                     game_round.start_position = game_round.lyric.clip_start
                 elif mode == GameMode.YEAR_GUESS and not track.year:
                     continue
+                elif mode in (GameMode.TITLE, GameMode.ARTIST) and (
+                    config.difficulty != Difficulty.HARD
+                ):
+                    # same artist titles make good wrong answers for a title, other
+                    # artists for an artist
+                    if mode == GameMode.TITLE:
+                        correct = track.title
+                        pool = [t.title for t in tracks if t.uri != track.uri]
+                    else:
+                        correct = track.artist
+                        pool = [t.artist for t in tracks if t.artist != track.artist]
+                    game_round.question = choice_question(
+                        "Wie heißt der Song?" if mode == GameMode.TITLE else "Wer singt das?",
+                        correct,
+                        pool,
+                        rng=self._rng,
+                        option_count=CHOICE_COUNT[config.difficulty],
+                    )
+                    # with too few other songs for options, the answer is typed
                 if mode not in (GameMode.INTRO, GameMode.LYRICS):
                     game_round.start_position = await self._backend.snippet_start(
                         track, self._window(config, mode), config.snippet_mode
@@ -933,6 +978,8 @@ class QuizEngine:
             task = game_round.lyric
             return Clip(task.clip_start, round(task.cut_at - task.clip_start, 2))
         duration = self._window(config, mode) + CLIP_SLACK
+        if mode in PLAY_ON_MODES and game_round.effect is None:
+            duration += REVEAL_TAIL
         if game_round.effect is not None:
             return Clip(
                 game_round.start_position,
@@ -1003,6 +1050,7 @@ class QuizEngine:
         clip = self._clip(config, game_round)
         try:
             await self._backend.play_clip(config.player_id, game_round.track, clip)
+            game_round.clip_until = self._clock() + clip.duration if clip.duration else None
             return
         except Exception as err:
             LOGGER.warning("Could not play a clip of %s: %s", game_round.track.uri, err)
@@ -1046,7 +1094,7 @@ class QuizEngine:
             assert game_round.lyric is not None
             return lyric_points(str(answer.value), game_round.lyric.answer)
         opened = game_round.listen_until or game_round.started_at or answer.at
-        if mode in (GameMode.TITLE, GameMode.ARTIST):
+        if mode in (GameMode.TITLE, GameMode.ARTIST) and game_round.question is None:
             track = game_round.track
             accepted = (
                 title_variants(track.title)
@@ -1093,6 +1141,14 @@ class QuizEngine:
                 game.auto_advance_at = self._clock() + game.config.auto_advance_seconds
                 self._set_timer(game.config.auto_advance_seconds, self._advance)
             self._changed()
+            if (
+                game_round.mode in PLAY_ON_MODES
+                and game_round.effect is None
+                and game_round.clip_until is not None
+                and game_round.clip_until - self._clock() > PLAY_ON_MIN
+            ):
+                # the clip goes on with the song itself: no break as switching would make
+                return
             try:
                 await self._backend.play(
                     game.config.player_id,
