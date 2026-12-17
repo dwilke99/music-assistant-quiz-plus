@@ -64,6 +64,8 @@ AI_ATTEMPTS_PER_SONG: Final = 2
 SPARE_SONG_FACTOR: Final = 3
 # songs without a year to look up per round wanted, before the game makes do with fewer
 YEAR_LOOKUP_FACTOR: Final = 3
+# how long a song may take to find its synced lyrics
+LYRICS_TIMEOUT: Final = 10
 # songs per AI request when looking for cover versions
 COVER_BATCH: Final = 25
 # Intro-Blitz: seconds of the song per stage, points for a right answer in it, pause after it
@@ -289,6 +291,8 @@ class Game:
     preparing: bool = True
     error: str | None = None
     auto_advance_at: float | None = None
+    # the next round was asked for while it was still being prepared
+    advance_waiting: bool = False
 
 
 class QuizEngine:
@@ -488,6 +492,8 @@ class QuizEngine:
                 entry["points"] = game_round.points.get(player.token, 0)
                 entry["correct"] = entry["points"] > 0
                 entry["ready"] = player.token in game_round.ready
+            if game.phase == Phase.FINISHED:
+                entry.update(self._player_stats(game, player.token))
             players.append(entry)
         state: dict[str, Any] = {
             "source": "plus",
@@ -499,6 +505,7 @@ class QuizEngine:
             "round_count": self._round_target(game),
             "prepared": len(game.rounds),
             "preparing": game.preparing,
+            "waiting_next": game.advance_waiting,
             "error": game.error,
             "players": players,
             "teams": self._team_state(game),
@@ -573,6 +580,21 @@ class QuizEngine:
                 }
             )
         return teams
+
+    @staticmethod
+    def _player_stats(game: Game, token: str) -> dict[str, Any]:
+        """Return how a player did over the game: right answers and the fastest right one."""
+        played = [r for r in game.rounds if r.started_at is not None]
+        right = [r for r in played if r.points.get(token, 0) > 0]
+        times = [
+            r.answers[token].at - (r.listen_until or r.started_at or r.answers[token].at)
+            for r in right
+            if token in r.answers
+        ]
+        stats: dict[str, Any] = {"right": len(right), "rounds": len(played)}
+        if times:
+            stats["fastest"] = round(max(min(times), 0.0), 1)
+        return stats
 
     @staticmethod
     def _shown_mode(game: Game, game_round: Round | None) -> GameMode:
@@ -705,6 +727,7 @@ class QuizEngine:
             game.preparing = False
             if self.game is game:
                 self._changed()
+                await self._round_ready(game)
 
     @staticmethod
     def _no_round_message(mode: GameMode) -> str:
@@ -749,18 +772,20 @@ class QuizEngine:
         """Make rounds of the songs one by one, skipping songs that do not fit the mode."""
         config = game.config
         effects = itertools.cycle(self._rng.sample(config.effects, len(config.effects)))
-        mixed = self._rng.sample(MIXED_MODES, len(MIXED_MODES))
+        # the modes of a mixed game still to come in this pass, in random order
+        pending: list[GameMode] = []
         last_category: str | None = None
         for track in tracks[: config.round_count * SPARE_SONG_FACTOR]:
             if len(game.rounds) >= config.round_count or self.game is not game:
                 break
             if config.mode == GameMode.MIXED:
-                # every mode in turn, then a new order; a song that does not fit a mode
-                # (no year, no lyrics) gets the next one, and titles always fit
-                turn = len(game.rounds) % len(mixed)
-                if turn == 0 and game.rounds:
-                    mixed = self._rng.sample(MIXED_MODES, len(MIXED_MODES))
-                modes = [*mixed[turn:], *mixed[:turn]]
+                # every mode once per pass, in random order; a song that does not fit a mode
+                # (no year, no lyrics) takes the next one, and never the mode of the last round
+                if not pending:
+                    pending = self._rng.sample(MIXED_MODES, len(MIXED_MODES))
+                last = game.rounds[-1].mode if game.rounds else None
+                modes = [m for m in pending if m != last]
+                modes += [m for m in MIXED_MODES if m not in modes and m != last]
             else:
                 modes = [config.mode]
             for mode in modes:
@@ -794,6 +819,9 @@ class QuizEngine:
                         track, self._window(config, mode), config.snippet_mode
                     )
                 game.rounds.append(game_round)
+                await self._round_ready(game)
+                if mode in pending:
+                    pending.remove(mode)
                 self._changed()
                 break
 
@@ -833,6 +861,7 @@ class QuizEngine:
                         question=question,
                     )
                 )
+                await self._round_ready(game)
                 self._changed()
 
     async def _find_covers(self, tracks: list[TrackInfo]) -> dict[str, CoverInfo]:
@@ -853,7 +882,8 @@ class QuizEngine:
     async def _lyric_task(self, track: TrackInfo) -> LyricTask | None:
         """Return where to stop a song for 'Lyrics ergänzen', None without synced lyrics."""
         try:
-            lrc = await self._backend.get_lyrics(track)
+            async with asyncio.timeout(LYRICS_TIMEOUT):
+                lrc = await self._backend.get_lyrics(track)
         except Exception as err:
             LOGGER.debug("No lyrics for %s: %s", track.uri, err)
             return None
@@ -1072,6 +1102,14 @@ class QuizEngine:
             except Exception as err:
                 LOGGER.warning("Could not play %s: %s", game_round.track.uri, err)
 
+    async def _round_ready(self, game: Game) -> None:
+        """Go on when the next round was asked for and is ready, or no more will come."""
+        if not game.advance_waiting or self.game is not game or game.current is None:
+            return
+        if game.current + 1 < len(game.rounds) or not game.preparing:
+            game.advance_waiting = False
+            await self._advance()
+
     async def _advance(self) -> None:
         """Start the next round, or finish after the last."""
         game = self.game
@@ -1082,7 +1120,9 @@ class QuizEngine:
             await self._start_round(following)
             return
         if game.preparing and following < game.config.round_count:
-            game.error = "Die nächste Runde wird noch vorbereitet, gleich nochmal „Weiter“."
+            # it starts as soon as it is ready, see _round_ready
+            game.advance_waiting = True
+            game.error = None
             self._changed()
             return
         self._cancel_timer()

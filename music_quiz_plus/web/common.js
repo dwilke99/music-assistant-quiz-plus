@@ -45,8 +45,9 @@ function rankList(s, opts = {}) {
   const players = [...(s.players || [])].sort((a, b) => b.score - a.score);
   if (!players.length) return `<p class="muted" style="margin-top:10px">Noch keine Spieler</p>`;
   let place = 0, last = null;
-  return `<div class="rank-list">${players.map((p, i) => {
+  return `<div class="rank-list${opts.cols ? " cols" : ""}">${players.map((p, i) => {
     if (p.score !== last) { place = i + 1; last = p.score; }
+    if (opts.skip && opts.skip.has(p.name)) return "";
     const delta = opts.delta ? `<span class="delta">(+${p.points || 0})</span>` : "";
     const me = opts.me && p.name === opts.me ? " me" : "";
     return `<div class="rank-row${me}"><span class="pos">${place}</span>${avatar(p.name)}<span class="name">${esc(p.name)}</span>${teamDot(teamOf(s, p))}<span class="score">${p.score}${delta}</span></div>`;
@@ -136,3 +137,49 @@ const MODE_TEXT = {
   artist_guess: "Song hören und eintippen, wer ihn singt. Kleine Tippfehler zählen nicht.",
   mixed: "Jede Runde eine andere Spielart: Titel, Interpret, Jahr, Intro-Blitz, Verfremdet und Lyrics.",
 };
+
+// ---- the award ceremony ----
+
+// The ranking of the game: teams when there are teams, else players; equal scores share a place.
+function standings(s) {
+  const teams = s.teams && s.teams.length;
+  const list = teams
+    ? s.teams.map((t) => ({ name: `Team ${t.name}`, short: t.name, score: t.score, color: t.color, members: t.members || [], team: true }))
+    : (s.players || []).map((p) => ({ name: p.name, short: p.name, score: p.score }));
+  list.sort((a, b) => b.score - a.score);
+  let place = 0, last = null;
+  list.forEach((e, i) => { if (e.score !== last) { place = i + 1; last = e.score; } e.place = place; });
+  return list;
+}
+
+function winnerText(s) {
+  const list = standings(s);
+  const top = list.filter((e) => e.place === 1 && e.score > 0);
+  if (!top.length) return "Diesmal gab es keinen Gewinner";
+  if (top.length > 1) return `Unentschieden: ${top.map((e) => e.name).join(" und ")}`;
+  return `${top[0].name} gewinnt!`;
+}
+
+// The podium: second, first and third place side by side, the winner in the middle and highest.
+function podiumHtml(s) {
+  const list = standings(s).filter((e) => e.score > 0);
+  if (!list.length) return "";
+  const shown = list.filter((e) => e.place <= 3).slice(0, 3);
+  const order = shown.length >= 2 ? [shown[1], shown[0], shown[2]].filter(Boolean) : [shown[0]];
+  return `<div class="podium">${order.map((e) => {
+    const face = e.team ? `<span class="avatar lg" style="background:${esc(e.color)}">${esc(initials(e.short))}</span>` : avatar(e.name, "lg");
+    const who = e.team && e.members.length ? `<small>${esc(e.members.join(", "))}</small>` : "";
+    return `<div class="step p${e.place}"><div class="who">${face}<b>${esc(e.name)}</b>${who}<span class="pts">${e.score} Punkte</span></div><div class="block">${e.place}</div></div>`;
+  }).join("")}</div>`;
+}
+
+// Confetti for the winner, drawn once.
+function confettiHtml(count = 60) {
+  const colors = ["#03a9f4", "#f5b301", "#4caf50", "#ef4444", "#9c27b0", "#ff9800"];
+  let html = "";
+  for (let i = 0; i < count; i++) {
+    const left = (i * 37) % 100, delay = ((i * 53) % 30) / 10, dur = 3 + ((i * 17) % 20) / 10;
+    html += `<i style="left:${left}%;background:${colors[i % colors.length]};animation-delay:${delay}s;animation-duration:${dur}s"></i>`;
+  }
+  return `<div class="confetti" aria-hidden="true">${html}</div>`;
+}

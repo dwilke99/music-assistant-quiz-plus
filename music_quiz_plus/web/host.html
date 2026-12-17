@@ -125,7 +125,9 @@ function render() {
     label = `Runde ${round.round_index + 1} Ergebnisse`;
     status = round.result && round.result.correct ? `${round.result.correct} von ${round.result.total} richtig` : "Diesmal hat es niemand richtig erkannt";
     if (g.players.length) status += ` · ${g.players.filter((p) => p.ready).length} / ${g.players.length} bereit`;
+    if (g.waiting_next) status = "Die nächste Runde wird vorbereitet und startet gleich";
   }
+  if (g.phase === "finished") status = winnerText(g);
   if (g.phase === "lobby") status = g.players.length ? `${g.players.length} ${g.players.length === 1 ? "Spieler ist" : "Spieler sind"} dabei` : "Warten auf Mitspieler";
   let primary = "";
   if (g.phase === "lobby") primary = `<button class="btn" data-a="start" ${g.prepared ? "" : "disabled"}>${icon("play")}Quiz starten</button>`;
@@ -141,7 +143,7 @@ function render() {
       <div class="actions"><button class="btn outline" id="invite">${icon("qr-code")}Spieler einladen</button><button class="btn outline" id="tv">${icon("tv")}Fernseher</button></div></div>
     <section class="card strip" style="margin-top:14px"><div class="icon-tile">${icon(phase.icon)}</div><div class="what"><small>${esc(label)}</small><b>${esc(status)}</b></div>${primary}${menu}</section>
     ${g.error ? `<div class="card err" style="margin-top:14px">${esc(g.error)}</div>` : ""}
-    ${roundCard(g)}
+    ${roundCard(g)}${g.phase === "finished" && podiumHtml(g) ? `<section class="card" style="margin-top:14px;padding-bottom:0">${podiumHtml(g)}</section>` : ""}
     <div class="duo" style="margin-top:14px">${leftCard(g)}<section class="card"><div class="card-title">Rangliste <span class="count">(${g.players.length})</span></div>${g.teams && g.teams.length ? teamList(g) : ""}${rankList(g, { delta: g.phase === "reveal" })}</section></div>`;
   el.querySelectorAll("[data-a]").forEach((b) => { b.onclick = () => { menuOpen = false; act(b.dataset.a); }; });
   $("invite").onclick = showInvite;

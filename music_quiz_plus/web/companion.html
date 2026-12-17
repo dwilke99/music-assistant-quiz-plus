@@ -42,9 +42,14 @@
   .lobby-side { min-height: 0; overflow: hidden; }
   .lobby-side .tiles { grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 0 !important; }
   .lobby-side .tile { padding: 10px 12px; font-size: 18px; }
-  .final { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px; }
-  .final h2 { font-size: 38px; text-align: center; }
-  .final .card { width: 770px; max-height: 420px; }
+  .final { display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: 16px; min-height: 0; }
+  .final h2 { font-size: 36px; text-align: center; display: flex; align-items: center; gap: 12px; }
+  .final h2 .ic { color: #e0a100; width: 36px; height: 36px; }
+  .final .card { width: 770px; min-height: 0; flex: 0 1 auto; overflow: hidden; padding: 12px 16px; }
+  .final .card .rank-row { padding: 4px 14px; }
+  .rank-list.cols { display: grid; grid-template-columns: 1fr 1fr; column-gap: 24px; }
+  .podium .p1 .block { height: 120px; } .podium .p2 .block { height: 88px; } .podium .p3 .block { height: 62px; }
+  .podium .avatar.lg { width: 56px; height: 56px; font-size: 20px; }
   .rank-row { font-size: 16px; padding: 8px 14px; }
   .side-scroll { overflow: hidden; min-height: 0; }
 </style>
@@ -63,6 +68,7 @@
 "use strict";
 const base = location.pathname.replace(/\/+$/, "");
 let state = { phase: "idle" };
+let celebrated = false;
 const SUBTITLES = {
   idle: "Warte auf ein Musikquiz", closed: "Warte auf ein Musikquiz", lobby: "Warten auf weitere Spieler",
   listening: "Viel Spaß mit dem Song!", answering: "Die Antworten sind jetzt verfügbar!",
@@ -90,6 +96,7 @@ function render() {
   $("round").textContent = roundLabel(s);
   $("round").hidden = !roundLabel(s);
   main.className = "";
+  if (s.phase !== "finished") { celebrated = false; document.querySelectorAll(".confetti").forEach((c) => c.remove()); }
   if (s.phase === "lobby") {
     const qr = s.join_url ? `<div class="qr"><img src="${base}/join.svg?u=${encodeURIComponent(s.join_url)}" alt=""></div>` : `<div class="icon-circle">${icon("qr-code")}</div>`;
     const prep = s.preparing ? `<span class="chip">${icon("hourglass")}Runden werden vorbereitet: ${s.prepared} / ${s.round_count}</span>` : "";
@@ -108,8 +115,16 @@ function render() {
       <div class="side-scroll">${s.teams && s.teams.length ? teamList(s) : ""}${rankList(s, { delta: true })}</div></section>`;
   } else if (s.phase === "finished") {
     main.className = "single";
-    main.innerHTML = `<section class="final"><h2>${esc(winnerText(s))}</h2>
-      <div class="card"><div class="card-title">Rangliste <span class="count">(${s.players.length})</span></div>${s.teams && s.teams.length ? teamList(s) : ""}${rankList(s)}</div></section>`;
+    const podium = podiumHtml(s);
+    const teams = s.teams && s.teams.length;
+    // under the podium: with teams all players, else the places the podium leaves out
+    const onPodium = new Set(teams || !podium ? [] : standings(s).filter((e) => e.place <= 3 && e.score > 0).slice(0, 3).map((e) => e.name));
+    const rest = { ...s, players: s.players.filter((p) => !onPodium.has(p.name)) };
+    const title = teams ? "Spieler" : onPodium.size ? "Weitere Plätze" : "Rangliste";
+    const shownList = rankList(s, { skip: onPodium, cols: true });
+    const ranking = rest.players.length ? `<div class="card"><div class="card-title">${title} <span class="count">(${rest.players.length})</span></div>${shownList}</div>` : "";
+    main.innerHTML = `<section class="final"><h2>${icon("trophy")} ${esc(winnerText(s))}</h2>${podium}${ranking}</section>`;
+    if (podium && !celebrated) { celebrated = true; document.body.insertAdjacentHTML("beforeend", confettiHtml()); }
   } else {
     main.className = "single";
     main.innerHTML = `<section class="card stage"><div class="icon-circle">${icon("music")}</div>
@@ -156,13 +171,6 @@ function revealHtml(s, round) {
   return `${cover}<div class="answer">${esc(round.answer_label || "")}</div>${yearHtml}${correct}${guesses}${facts}`;
 }
 
-function winnerText(s) {
-  const list = s.teams && s.teams.length ? s.teams.map((t) => ({ name: `Team ${t.name}`, score: t.score })) : s.players || [];
-  const ranked = [...list].sort((a, b) => b.score - a.score);
-  if (!ranked.length || ranked[0].score <= 0) return "Diesmal gab es keinen Gewinner";
-  const top = ranked.filter((p) => p.score === ranked[0].score);
-  return top.length > 1 ? `Unentschieden: ${top.map((p) => p.name).join(" und ")}` : `${ranked[0].name} gewinnt!`;
-}
 
 setInterval(() => tickTimers(state), 250);
 

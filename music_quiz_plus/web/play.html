@@ -34,6 +34,12 @@
   .stats b { display: block; font-size: 20px; }
   .stats span { color: var(--muted-foreground); font-size: 13px; }
   .err { text-align: center; min-height: 1em; font-size: 14px; }
+  .podium { gap: 6px; }
+  .podium .step { width: 33%; }
+  .podium .who b { font-size: 14px; max-width: 110px; }
+  .podium .p1 .block { height: 90px; } .podium .p2 .block { height: 66px; } .podium .p3 .block { height: 48px; }
+  .podium .block { font-size: 22px; }
+  .icon-circle.gold { background: rgba(245, 179, 1, 0.18); color: #e0a100; }
 </style>
 </head>
 <body>
@@ -95,6 +101,7 @@ function render() {
   const s = state, you = s.you, round = s.current_round, app = $("app");
   $("title").textContent = s.name || "Musikquiz";
   $("me").innerHTML = you ? avatar(you.name) : "";
+  if (s.phase !== "finished") document.querySelectorAll(".confetti").forEach((c) => c.remove());
   if (s.phase === "idle" || !s.phase) {
     app.innerHTML = `<section class="card center"><div class="icon-circle">${icon("music")}</div><h1>Gerade läuft kein Spiel</h1>
       <p class="muted">Sobald ein Spiel startet, geht es hier los.</p></section>`;
@@ -151,7 +158,7 @@ function render() {
       : `<div class="result-box">${icon("timer-off")}<h2>Die Zeit ist um</h2><span class="muted">Du hast diese Runde nicht beantwortet</span></div>`;
     const readyCount = s.players.filter((p) => p.ready).length;
     const readyBtn = you.ready
-      ? `<div class="result-box">${icon("hourglass")}<span class="muted">Warte auf die anderen … ${readyCount} / ${s.players.length} bereit</span></div>`
+      ? `<div class="result-box">${icon("hourglass")}<span class="muted">${s.waiting_next ? "Die nächste Runde wird vorbereitet …" : `Warte auf die anderen … ${readyCount} / ${s.players.length} bereit`}</span></div>`
       : `<button class="btn block" id="ready">${icon("skip-forward")}Bereit für die nächste Runde</button>`;
     app.innerHTML = `${statusLine(s, "Die Auflösung")}${box}${card("Die Lösung", revealDetail(s, round, you))}${rankCard(s, { delta: true })}${readyBtn}`;
     if ($("ready")) $("ready").onclick = () => post("play/ready", { token }).catch((e) => { $("err").textContent = e.message; });
@@ -160,12 +167,23 @@ function render() {
   if (s.phase === "finished") {
     const ranked = [...s.players].sort((a, b) => b.score - a.score);
     const place = ranked.filter((p) => p.score > you.score).length + 1;
-    const teams = s.teams && s.teams.length ? [...s.teams].sort((a, b) => b.score - a.score) : [];
-    const list = teams.length ? teams.map((t) => ({ name: `Team ${t.name}`, score: t.score })) : ranked;
-    const top = list.filter((p) => list[0] && p.score === list[0].score && p.score > 0);
-    const winner = !top.length ? "Diesmal gab es keinen Gewinner" : top.length > 1 ? "Unentschieden!" : `${top[0].name} gewinnt!`;
-    app.innerHTML = `<section class="center" style="padding:10px 0"><div class="icon-circle">${icon("trophy")}</div><h1>Spiel vorbei!</h1><p class="muted">${esc(winner)}</p></section>
-      ${card("Dein Spiel", `<div class="stats"><div><b>${place}. Platz</b><span>von ${ranked.length}</span></div><div><b>${you.score}</b><span>Punkte</span></div></div>`)}${rankCard(s)}`;
+    const me = s.players.find((p) => p.name === you.name) || {};
+    const list = standings(s);
+    const myTeam = s.teams && s.teams.length && you.team !== null && you.team !== undefined ? s.teams[you.team] : null;
+    const mine = myTeam ? list.find((e) => e.short === myTeam.name) : list.find((e) => e.name === you.name);
+    const winners = list.filter((e) => e.place === 1 && e.score > 0);
+    const won = mine && mine.place === 1 && mine.score > 0;
+    const title = won ? (winners.length > 1 ? "Geteilter Sieg!" : myTeam ? "Dein Team hat gewonnen!" : "Du hast gewonnen!") : "Spiel vorbei!";
+    const stats = [
+      `<div><b>${place}. Platz</b><span>von ${ranked.length}</span></div>`,
+      `<div><b>${you.score}</b><span>Punkte</span></div>`,
+      `<div><b>${me.right ?? 0} / ${me.rounds ?? s.round_count}</b><span>richtig</span></div>`,
+      `<div><b>${me.fastest !== undefined ? `${String(me.fastest).replace(".", ",")} s` : "–"}</b><span>schnellste richtige Antwort</span></div>`,
+    ];
+    if (myTeam && mine) stats.push(`<div style="grid-column:1/-1"><b style="color:${esc(myTeam.color)}">Team ${esc(myTeam.name)}: ${mine.place}. Platz</b><span>${mine.score} Punkte zusammen</span></div>`);
+    app.innerHTML = `<section class="center" style="padding:10px 0"><div class="icon-circle${won ? " gold" : ""}">${icon(won ? "party-popper" : "trophy")}</div><h1>${esc(title)}</h1><p class="muted">${esc(winnerText(s))}</p></section>
+      ${podiumHtml(s)}${card("Dein Spiel", `<div class="stats">${stats.join("")}</div>`)}${rankCard(s)}`;
+    if (won && !document.querySelector(".confetti")) document.body.insertAdjacentHTML("beforeend", confettiHtml(40));
   }
 }
 

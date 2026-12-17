@@ -134,3 +134,20 @@ label.field { display: flex; flex-direction: column; gap: 6px; font-weight: 600;
 .steps span.on { background: var(--primary); }
 .offline { position: fixed; right: 16px; bottom: 16px; background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 12px; color: var(--bad); display: none; font-size: 14px; }
 .rank-list + .rank-list { border-top: 1px solid var(--border); padding-top: 8px; }
+
+/* the award ceremony */
+.podium { display: flex; align-items: flex-end; justify-content: center; gap: 14px; }
+.podium .step { display: flex; flex-direction: column; align-items: center; width: 190px; }
+.podium .who { display: flex; flex-direction: column; align-items: center; gap: 4px; text-align: center; padding-bottom: 10px; min-width: 0; }
+.podium .who b { font-size: 17px; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.podium .who small { color: var(--muted-foreground); font-size: 12px; }
+.podium .who .pts { font-weight: 700; color: var(--primary); font-variant-numeric: tabular-nums; }
+.podium .block { width: 100%; border-radius: 14px 14px 0 0; display: flex; align-items: flex-start; justify-content: center; padding-top: 10px; font-size: 30px; font-weight: 800; color: #fff; }
+.podium .p1 .block { height: 150px; background: linear-gradient(#f5c84c, #e0a100); }
+.podium .p2 .block { height: 110px; background: linear-gradient(#c9d0da, #9aa3b0); }
+.podium .p3 .block { height: 80px; background: linear-gradient(#dc9a62, #b8702f); }
+.podium .p1 .avatar { box-shadow: 0 0 0 3px #f5b301; }
+.confetti { position: fixed; inset: 0; pointer-events: none; overflow: hidden; z-index: 20; }
+.confetti i { position: absolute; top: -12px; width: 9px; height: 14px; border-radius: 2px; opacity: 0.9; animation: fall 4s linear 2 both; }
+@keyframes fall { to { transform: translateY(110vh) rotate(540deg); opacity: 0.6; } }
+@media (prefers-reduced-motion: reduce) { .confetti { display: none; } }

@@ -589,3 +589,93 @@ async def test_mixed_game_changes_the_mode_each_round() -> None:
     state = engine.public_state()
     assert state["mode_label"] == "Gemischt"
     assert state["quiz_type"] == modes[0].value
+
+
+async def test_mixed_game_never_repeats_a_mode_back_to_back() -> None:
+    """Songs without year or lyrics still never give two rounds of one mode in a row."""
+    songs = [TrackInfo(uri=f"s{i}", title=f"Song {i}", artist=f"Band {i}") for i in range(30)]
+    for seed in range(8):
+        engine = QuizEngine(FakeBackend(tracks=songs), lambda: None, rng=random.Random(seed))
+        await engine.create(
+            GameConfig(
+                mode=GameMode.MIXED,
+                source_uris=["x"],
+                player_id="p",
+                round_count=10,
+                auto_advance_seconds=0,
+            )
+        )
+        while engine.game.preparing:
+            await asyncio.sleep(0.01)
+        modes = [r.mode for r in engine.game.rounds]
+        assert len(modes) == 10
+        assert all(a != b for a, b in zip(modes, modes[1:])), modes
+
+
+async def test_ready_players_wait_for_a_round_still_being_prepared() -> None:
+    """When all are ready before the next round is prepared, it starts once it is."""
+    gate = asyncio.Event()
+
+    class Slow(FakeBackend):
+        async def snippet_start(self, track: TrackInfo, window: float, mode: SnippetMode) -> float:
+            if track.uri != "s0":
+                await gate.wait()
+            return 0.0
+
+    songs = [TrackInfo(uri=f"s{i}", title=f"Song {i}", artist="A") for i in range(2)]
+    engine = QuizEngine(Slow(tracks=songs), lambda: None, rng=random.Random(0))
+    engine._rng.shuffle = lambda items: None  # keep s0 first
+    await engine.create(
+        GameConfig(
+            mode=GameMode.TITLE,
+            source_uris=["x"],
+            player_id="p",
+            round_count=2,
+            auto_advance_seconds=0,
+        )
+    )
+    for _ in range(50):
+        if engine.game.rounds:
+            break
+        await asyncio.sleep(0.01)
+    anna = engine.join("Anna")
+    await engine.start()
+    await engine.reveal()
+    await engine.ready(anna)
+    assert engine.game.current == 0 and engine.public_state()["waiting_next"] is True
+    gate.set()
+    for _ in range(50):
+        if engine.game.current == 1:
+            break
+        await asyncio.sleep(0.01)
+    assert engine.game.current == 1
+    assert engine.game.error is None
+
+
+async def test_final_state_has_each_players_record() -> None:
+    """At the end every player has right answers, rounds and the fastest right answer."""
+    songs = [TrackInfo(uri=f"s{i}", title=f"Song {i}", artist="A", year=1990) for i in range(2)]
+    engine = QuizEngine(FakeBackend(tracks=songs), lambda: None, rng=random.Random(0))
+    await engine.create(
+        GameConfig(
+            mode=GameMode.YEAR_GUESS,
+            source_uris=["x"],
+            player_id="p",
+            round_count=2,
+            auto_advance_seconds=0,
+        )
+    )
+    while engine.game.preparing:
+        await asyncio.sleep(0.01)
+    anna, ben = engine.join("Anna"), engine.join("Ben")
+    await engine.start()
+    for _ in range(2):
+        await engine._open_question() if engine.game.phase == Phase.LISTENING else None
+        await engine.answer(anna, 1990)
+        await engine.answer(ben, 1900)
+        await engine.next()
+    state = engine.public_state()
+    assert state["phase"] == "finished"
+    anna_state, ben_state = state["players"]
+    assert (anna_state["right"], anna_state["rounds"]) == (2, 2) and "fastest" in anna_state
+    assert ben_state["right"] == 0 and "fastest" not in ben_state
