@@ -1,6 +1,6 @@
 [project]
 name = "music-assistant-quiz-plus"
-version = "0.4.1"
+version = "0.4.2"
 description = "Musikquiz Plus: community provider for Music Assistant"
 requires-python = ">=3.14"
 

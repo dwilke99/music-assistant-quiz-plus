@@ -32,6 +32,7 @@ class FakeBackend:
     """Records what the engine asks of Music Assistant."""
 
     def __init__(self, tracks: list[TrackInfo] | None = None, ai: list[str] | None = None) -> None:
+        self.years: dict[str, int] = {}
         self.tracks = SONGS if tracks is None else tracks
         self.ai = list(ai or [])
         self.played: list[tuple[str, str, float]] = []
@@ -57,6 +58,9 @@ class FakeBackend:
 
     async def prepare_clip(self, track: TrackInfo, clip: Clip) -> None:
         self.prepared.append((track.uri, clip))
+
+    async def find_year(self, track: TrackInfo) -> int | None:
+        return self.years.get(track.uri)
 
     async def get_lyrics(self, track: TrackInfo) -> str | None:
         return self.lyrics.get(track.uri)
@@ -461,3 +465,48 @@ async def test_proceed_walks_through_the_game() -> None:
     await engine.proceed()
     assert engine.game.phase == Phase.FINISHED
     await engine.end()
+
+
+async def test_year_guess_looks_up_missing_years() -> None:
+    """Songs from a music service without a year get it looked up instead of being dropped."""
+    songs = [TrackInfo(uri=f"s{i}", title=f"Song {i}", artist="A") for i in range(4)]
+    backend = FakeBackend(tracks=songs)
+    backend.years = {"s0": 1985, "s2": 1999}
+    engine = QuizEngine(backend, lambda: None, rng=random.Random(1))
+    await engine.create(
+        GameConfig(mode=GameMode.YEAR_GUESS, source_uris=["x"], player_id="p", round_count=2)
+    )
+    while engine.game.preparing:
+        await asyncio.sleep(0.01)
+    assert engine.game.error is None
+    assert sorted(r.track.year for r in engine.game.rounds) == [1985, 1999]
+
+
+async def test_year_guess_without_any_year_says_so() -> None:
+    """Without any year the game names that problem, and an empty source its own."""
+    backend = FakeBackend(tracks=[TrackInfo(uri="s", title="Song", artist="A")])
+    engine = QuizEngine(backend, lambda: None, rng=random.Random(1))
+    await engine.create(GameConfig(mode=GameMode.YEAR_GUESS, source_uris=["x"], player_id="p"))
+    while engine.game.preparing:
+        await asyncio.sleep(0.01)
+    assert "Erscheinungsjahr" in (engine.game.error or "")
+    engine = QuizEngine(FakeBackend(tracks=[]), lambda: None, rng=random.Random(1))
+    await engine.create(GameConfig(mode=GameMode.YEAR_GUESS, source_uris=["x"], player_id="p"))
+    while engine.game.preparing:
+        await asyncio.sleep(0.01)
+    assert "keine Songs" in (engine.game.error or "")
+
+
+async def test_who_sings_names_a_failing_ai() -> None:
+    """When the AI fails, the game says so instead of blaming the songs."""
+
+    class Broken(FakeBackend):
+        async def ai_query(self, prompt: str) -> str:
+            raise RuntimeError("Kein KI-Anbieter erreichbar")
+
+    songs = [TrackInfo(uri=f"s{i}", title=f"Song {i}", artist=f"A{i}") for i in range(4)]
+    engine = QuizEngine(Broken(tracks=songs), lambda: None, rng=random.Random(1))
+    await engine.create(GameConfig(mode=GameMode.WHO_SINGS, source_uris=["x"], player_id="p"))
+    while engine.game.preparing:
+        await asyncio.sleep(0.01)
+    assert "Kein KI-Anbieter erreichbar" in (engine.game.error or "")

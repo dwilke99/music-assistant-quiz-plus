@@ -25,6 +25,7 @@ one. ``on_change`` is called after every change of the state, e.g. to push it to
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import contextlib
 import itertools
 import logging
@@ -60,6 +61,8 @@ MIN_YEAR: Final = 1900
 AI_ATTEMPTS_PER_SONG: Final = 2
 # how many songs more than rounds are tried, for songs that do not fit the mode
 SPARE_SONG_FACTOR: Final = 3
+# songs without a year to look up per round wanted, before the game makes do with fewer
+YEAR_LOOKUP_FACTOR: Final = 3
 # songs per AI request when looking for cover versions
 COVER_BATCH: Final = 25
 # Intro-Blitz: seconds of the song per stage, points for a right answer in it, pause after it
@@ -250,6 +253,9 @@ class Backend(Protocol):
     async def get_lyrics(self, track: TrackInfo) -> str | None:
         """Return the synced lyrics (LRC) of the song, None without."""
 
+    async def find_year(self, track: TrackInfo) -> int | None:
+        """Look up the release year of a song that came without one, None when unknown."""
+
 
 @dataclass
 class Game:
@@ -296,6 +302,8 @@ class QuizEngine:
         # what the AI said about a song in this server run
         self._question_cache: dict[str, BackgroundQuestion] = {}
         self._cover_cache: dict[str, CoverInfo | None] = {}
+        # the last error of the AI while preparing, shown when no round came of it
+        self._ai_error: str | None = None
 
     # ---- host ----
 
@@ -602,14 +610,19 @@ class QuizEngine:
         """Pick the songs and make each round ready, one round at a time."""
         config = game.config
         try:
+            self._ai_error = None
             tracks = await self._backend.load_tracks(config.source_uris)
-            if config.mode == GameMode.YEAR_GUESS:
-                tracks = [t for t in tracks if t.year]
             if not tracks:
                 raise GameError(
-                    "In den Quellen sind keine passenden Songs"
-                    + (" mit Erscheinungsjahr." if config.mode == GameMode.YEAR_GUESS else ".")
+                    "In den Quellen wurden keine Songs gefunden. Prüfe, ob die Playlist,"
+                    " das Album oder der Künstler Titel enthält."
                 )
+            if config.mode == GameMode.YEAR_GUESS:
+                tracks = await self._dated_tracks(tracks, config.round_count)
+                if not tracks:
+                    raise GameError(
+                        "Für keinen Song der Quellen ließ sich ein Erscheinungsjahr finden."
+                    )
             if config.mode in (GameMode.INTRO, GameMode.EFFECTS) and len(tracks) < 2:
                 raise GameError("Für diesen Modus braucht es mindestens zwei Songs.")
             self._rng.shuffle(tracks)
@@ -618,7 +631,10 @@ class QuizEngine:
             else:
                 await self._prepare_each(game, tracks)
             if not game.rounds:
-                raise GameError(self._no_round_message(config.mode))
+                message = self._no_round_message(config.mode)
+                if self._ai_error and config.mode in AI_MODES:
+                    message = f"Die KI-Abfrage ist fehlgeschlagen: {self._ai_error}"
+                raise GameError(message)
         except GameError as err:
             game.error = str(err)
         except asyncio.CancelledError:
@@ -650,6 +666,25 @@ class QuizEngine:
                 "Assistant ein Lyrics-Anbieter (z. B. LRCLIB) aktiv ist."
             )
         return "Es ließ sich keine Runde vorbereiten."
+
+    async def _dated_tracks(self, tracks: list[TrackInfo], wanted: int) -> list[TrackInfo]:
+        """Return the songs with a release year, looking up the year where it is missing."""
+        dated = [t for t in tracks if t.year]
+        undated = [t for t in tracks if not t.year]
+        self._rng.shuffle(undated)
+        tries = 0
+        for track in undated:
+            if len(dated) >= wanted * SPARE_SONG_FACTOR or tries >= wanted * YEAR_LOOKUP_FACTOR:
+                break
+            tries += 1
+            try:
+                year = await self._backend.find_year(track)
+            except Exception as err:  # a failed lookup only costs this song
+                LOGGER.debug("No year for %s: %s", track.uri, err)
+                continue
+            if year:
+                dated.append(dataclasses.replace(track, year=year))
+        return dated
 
     async def _prepare_each(self, game: Game, tracks: list[TrackInfo]) -> None:
         """Make rounds of the songs one by one, skipping songs that do not fit the mode."""
@@ -728,7 +763,8 @@ class QuizEngine:
             try:
                 found = parse_cover(await self._backend.ai_query(build_cover_prompt(songs)), songs)
             except Exception as err:  # a failure of the AI only drops these songs
-                LOGGER.debug("No covers found: %s", err)
+                LOGGER.warning("The AI found no covers: %s", err)
+                self._ai_error = str(err) or type(err).__name__
                 found = {}
             for index, track in enumerate(unknown):
                 self._cover_cache[track.uri] = found.get(index)
@@ -769,6 +805,8 @@ class QuizEngine:
                 question = parse_question(response, rng=self._rng)
             except Exception as err:  # any failure of the AI only drops this song
                 LOGGER.debug("No question for %s: %s", track.uri, err)
+                if not isinstance(err, ValueError):  # not an unsure answer, the AI failed
+                    self._ai_error = str(err) or type(err).__name__
                 continue
             self._question_cache[track.uri] = question
             return question

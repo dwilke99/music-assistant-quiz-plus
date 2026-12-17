@@ -69,6 +69,7 @@ from music_assistant_models.enums import (
     ConfigEntryType,
     ContentType,
     EventType,
+    ExternalID,
     MediaType,
     QueueOption,
 )
@@ -132,6 +133,8 @@ CLIP_FILE: Final = "Musikquiz.wav"
 NO_CODE_SEGMENT: Final = "tv"
 KEEPALIVE_SECONDS: Final = 15.0
 SEARCH_LIMIT: Final = 8
+# how long one song may take to find its release year
+YEAR_LOOKUP_SECONDS: Final = 8
 WEB_DIR: Final = Path(__file__).parent / "web"
 MAX_SOURCE_TRACKS: Final = 2000
 # how long after a round of the built-in quiz starts its track before moving it
@@ -433,6 +436,39 @@ class MusicQuizPlus(PluginProvider):
         for track in tracks:
             if isinstance(track, Track):
                 yield track
+
+    async def find_year(self, track: Track) -> int | None:
+        """
+        Look up the release year of a track that came without one.
+
+        First the full track with its album, as a playlist of a music service often lists its
+        tracks without album years; then MusicBrainz by ISRC and by artist and title, like the
+        built-in Music Quiz does.
+        """
+        with contextlib.suppress(Exception):
+            async with asyncio.timeout(YEAR_LOOKUP_SECONDS):
+                full = await self.mass.music.tracks.get(
+                    track.item_id, track.provider, allow_update_metadata=False
+                )
+                if year := release_year(full):
+                    return year
+                track = full
+        musicbrainz = self.mass.metadata.musicbrainz
+        if musicbrainz is None:
+            return None
+        years: list[int] = []
+        with contextlib.suppress(Exception):
+            async with asyncio.timeout(YEAR_LOOKUP_SECONDS):
+                if isrc := track.get_external_id(ExternalID.ISRC):
+                    if year := await musicbrainz.get_release_year_by_isrc(isrc):
+                        years.append(year)
+                if not years and track.artists and track.name:
+                    name = track.artists[0].name
+                    if year := await musicbrainz.get_release_year_by_track_name(name, track.name):
+                        years.append(year)
+        current_year = time.gmtime().tm_year
+        valid = [year for year in years if 1900 <= year <= current_year]
+        return min(valid) if valid else None
 
     async def _track_info(self, track: Track) -> TrackInfo:
         """Return what the game needs of a track."""
@@ -949,6 +985,13 @@ class MassBackend:
     async def stop(self, player_id: str) -> None:
         """Stop the player."""
         await self._provider.stop_player(player_id)
+
+    async def find_year(self, track: TrackInfo) -> int | None:
+        """Look up the release year of a song that came without one."""
+        full_track = self._provider._tracks.get(track.uri)
+        if full_track is None:
+            return None
+        return await self._provider.find_year(full_track)
 
     async def ai_query(self, prompt: str) -> str:
         """Return the answer of the AI engine."""
