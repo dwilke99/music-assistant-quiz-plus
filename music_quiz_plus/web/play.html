@@ -49,6 +49,7 @@ let token = localStorage.getItem(KEY) || "";
 let state = { phase: "idle" };
 let pickDecade = null, pickYear = null, sending = false, lastRoundKey = null, pickTeam = null, typed = "", typedName = "";
 const CHOICE = ["facts", "who_sings", "intro_blitz", "effects"];
+const TYPED = { title_guess: "Songtitel", artist_guess: "Interpret" };
 const isChoice = (s) => CHOICE.includes(s.quiz_type);
 const thisYear = new Date().getFullYear();
 document.querySelector(".logo").innerHTML = icon("music");
@@ -123,6 +124,7 @@ function render() {
       const box = $("answer");
       if (isChoice(s)) renderQuestion(box, round);
       else if (s.quiz_type === "lyrics") renderLyrics(box, round);
+      else if (TYPED[s.quiz_type]) renderTyped(box, round, TYPED[s.quiz_type]);
       else renderYearPicker(box);
     }
     tickTimers(s); return;
@@ -169,6 +171,7 @@ function revealDetail(s, round, you) {
       return `<button class="option ${cls}" disabled><span class="key">${"ABCD"[i] || i + 1}</span>${esc(o)}</button>`; }).join("")}</div>
       ${round.explanation ? `<p class="muted" style="margin-top:10px">${esc(round.explanation)}</p>` : ""}<div style="margin-top:12px">${line}</div>`;
   }
+  if (TYPED[s.quiz_type]) return `<p class="muted" style="margin:10px 0 4px">${esc(TYPED[s.quiz_type])}</p><p style="font-weight:700;font-size:20px;color:var(--primary)">${esc(round.text_answer || "")}</p><div style="margin-top:12px">${line}</div>`;
   if (s.quiz_type === "lyrics") return `<p class="muted" style="margin:10px 0 4px">… ${esc(round.lead_in || "")}</p><p style="font-weight:700;font-size:18px;color:var(--primary)">${esc(round.lyric_answer || "")}</p><div style="margin-top:12px">${line}</div>`;
   return `<div class="year" style="margin-top:6px">${esc(round.year || "")}</div>${line}`;
 }
@@ -186,6 +189,15 @@ function renderLyrics(box, round) {
   box.innerHTML = `<div class="prompt">Wie geht es weiter?</div><p class="muted" style="text-align:center">… ${esc(round.lead_in)}</p>
     <label class="field">Die nächsten ${round.answer_words} Wörter<div class="row-input"><input class="input" id="words" placeholder="Tippe den Text ein …" autocomplete="off" autocapitalize="off" value="${esc(typed)}">
     <button class="btn" id="send">${icon("check")}Abgeben</button></div></label>`;
+  $("words").oninput = (e) => { typed = e.target.value; };
+  $("words").onkeydown = (e) => { if (e.key === "Enter") send(typed); };
+  $("send").onclick = () => send(typed);
+}
+
+function renderTyped(box, round, label) {
+  box.innerHTML = `<div class="prompt">${esc(round.question || "")}</div>
+    <label class="field">${esc(label)}<div class="row-input"><input class="input" id="words" placeholder="Gib die Antwort ein …" autocomplete="off" autocapitalize="off" value="${esc(typed)}">
+    <button class="btn" id="send">${icon("check")}Erraten</button></div></label>`;
   $("words").oninput = (e) => { typed = e.target.value; };
   $("words").onkeydown = (e) => { if (e.key === "Enter") send(typed); };
   $("send").onclick = () => send(typed);

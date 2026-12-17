@@ -162,6 +162,7 @@ function roundCard(g) {
     const extra = [];
     if (round.year) extra.push(`<span class="chip">${icon("calendar-clock")}${esc(round.year)}</span>`);
     if (round.correct_option && ["facts", "who_sings"].includes(g.quiz_type)) extra.push(`<span class="chip primary">${icon("check")}${esc(round.correct_option)}</span>`);
+    if (round.text_answer && ["title_guess", "artist_guess"].includes(g.quiz_type)) extra.push(`<span class="chip primary">${icon("check")}${esc(round.text_answer)}</span>`);
     if (round.lyric_answer) extra.push(`<span class="chip primary">${icon("text-cursor-input")}${esc(round.lyric_answer)}</span>`);
     if (round.fastest && round.fastest.name) extra.push(`<span class="chip">${icon("zap")}Am schnellsten: ${esc(round.fastest.name)}</span>`);
     return `<section class="card round-card" style="margin-top:14px">${round.question ? `<div class="muted">${esc(round.question)}</div>` : ""}
@@ -213,7 +214,7 @@ function openSetup() {
 function setupValid() {
   if (wiz.step === 0) { const m = options.modes.find((x) => x.key === wiz.mode); return !!m && !(m.needs_ai && !options.ai_available); }
   if (wiz.step === 1) return wiz.sources.size > 0 || wiz.extra.trim() !== "";
-  if (wiz.step === 2) return wiz.mode !== "effects" || wiz.effects.size > 0;
+  if (wiz.step === 2) return !["effects", "mixed"].includes(wiz.mode) || wiz.effects.size > 0;
   if (wiz.step === 3) return !!wiz.player;
   return wiz.name.trim() !== "";
 }
@@ -308,7 +309,7 @@ function stepSettings() {
     fields.push(`<label class="field">Startpunkt im Song<select class="input" id="snippet">${[["smart", "Intelligent (Refrain)"], ["middle", "Mitte"], ["start", "Anfang"]].map(([v, l]) => `<option value="${v}" ${wiz.snippet === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>`);
   }
   const teams = `<div class="section-title">${icon("users")}Teams</div><div class="chips">${[[0, "Jeder für sich"], [2, "2 Teams"], [3, "3 Teams"], [4, "4 Teams"]].map(([v, l]) => `<button class="btn outline ${wiz.teams === v ? "sel" : ""}" data-teams="${v}">${l}</button>`).join("")}</div>`;
-  const effects = wiz.mode === "effects" ? `<div class="section-title">${icon("audio-waveform")}Effekte</div><div class="chips">${options.effects.map((e) => `<button class="btn outline ${wiz.effects.has(e.key) ? "sel" : ""}" data-effect="${esc(e.key)}">${esc(e.label)}</button>`).join("")}</div>` : "";
+  const effects = ["effects", "mixed"].includes(wiz.mode) ? `<div class="section-title">${icon("audio-waveform")}Effekte</div><div class="chips">${options.effects.map((e) => `<button class="btn outline ${wiz.effects.has(e.key) ? "sel" : ""}" data-effect="${esc(e.key)}">${esc(e.label)}</button>`).join("")}</div>` : "";
   return `<div class="fields">${fields.join("")}</div>${effects}${teams}`;
 }
 

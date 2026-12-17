@@ -536,3 +536,56 @@ async def test_next_round_starts_when_everyone_is_ready() -> None:
     assert [p["ready"] for p in engine.public_state()["players"]] == [True, False]
     await engine.ready(ben)
     assert engine.game.current == 1
+
+
+async def test_title_and_artist_rounds_take_typed_answers() -> None:
+    """Title and artist rounds score typed answers with small typos."""
+    songs = [TrackInfo(uri=f"s{i}", title=f"Song Nummer {i}", artist=f"Band {i}") for i in range(3)]
+    for mode, right in ((GameMode.TITLE, "song numer {}"), (GameMode.ARTIST, "band {}")):
+        engine = QuizEngine(FakeBackend(tracks=songs), lambda: None, rng=random.Random(2))
+        await engine.create(
+            GameConfig(
+                mode=mode, source_uris=["x"], player_id="p", round_count=1, auto_advance_seconds=0
+            )
+        )
+        while engine.game.preparing:
+            await asyncio.sleep(0.01)
+        anna, ben = engine.join("Anna"), engine.join("Ben")
+        await engine.start()
+        track = engine.game.rounds[0].track
+        await engine.answer(anna, right.format(track.uri[1:]))
+        await engine.answer(ben, "keine Ahnung")
+        state = engine.public_state()
+        assert state["quiz_type"] == mode.value
+        assert state["current_round"]["text_answer"] in (track.title, track.artist)
+        points = {p["name"]: p["points"] for p in state["players"]}
+        assert points["Anna"] > 0 and points["Ben"] == 0
+
+
+async def test_mixed_game_changes_the_mode_each_round() -> None:
+    """A mixed game uses several modes and falls back when a song lacks a year or lyrics."""
+    songs = [
+        TrackInfo(uri=f"s{i}", title=f"Song {i}", artist=f"Band {i}", year=1980 + i)
+        for i in range(12)
+    ]
+    engine = QuizEngine(FakeBackend(tracks=songs), lambda: None, rng=random.Random(3))
+    await engine.create(
+        GameConfig(
+            mode=GameMode.MIXED,
+            source_uris=["x"],
+            player_id="p",
+            round_count=6,
+            auto_advance_seconds=0,
+        )
+    )
+    while engine.game.preparing:
+        await asyncio.sleep(0.01)
+    modes = [r.mode for r in engine.game.rounds]
+    assert len(modes) == 6
+    assert GameMode.LYRICS not in modes  # the fake songs have no lyrics
+    assert {GameMode.TITLE, GameMode.ARTIST, GameMode.YEAR_GUESS} <= set(modes)
+    engine.join("Anna")
+    await engine.start()
+    state = engine.public_state()
+    assert state["mode_label"] == "Gemischt"
+    assert state["quiz_type"] == modes[0].value

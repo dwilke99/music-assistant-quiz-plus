@@ -5,7 +5,8 @@ const ICONS = {"music":"<path d=\"M21 16V3a1 1 0 0 0-1.28-.96l-10 2.917a1 1 0 0 
 const MODE_ICONS = {
   year_guess: "calendar-clock", facts: "sparkles", who_sings: "mic-vocal", intro_blitz: "zap",
   effects: "audio-waveform", lyrics: "text-cursor-input", guess_the_song: "music", music_timeline: "history",
-  trivia: "circle-help", title_reveal: "text-cursor-input",
+  trivia: "circle-help", title_reveal: "text-cursor-input", title_guess: "music-4", artist_guess: "users",
+  mixed: "layers",
 };
 const QUIZ_NAMES = {
   guess_the_song: "Errate den Song", music_timeline: "Musik-Zeitstrahl", trivia: "Musik-Trivia",
@@ -117,6 +118,7 @@ function roundPrompt(s) {
 function roundHints(s) {
   const round = s.current_round || {};
   const hints = [];
+  if (s.round_mode_label && s.round_mode_label !== s.mode_label) hints.push(`<span class="chip primary">${icon(modeIcon(s))}${esc(s.round_mode_label)}</span>`);
   if (round.stage) hints.push(`<span class="chip">${icon("timer")}Stufe ${round.stage.index + 1} / ${round.stage.count} · ${round.stage.seconds} s</span><span class="chip primary">${round.stage.points} Punkte</span>`);
   if (round.effect) hints.push(`<span class="chip">${icon("audio-waveform")}${esc(round.effect)}</span>`);
   return hints.join("");
@@ -130,4 +132,7 @@ const MODE_TEXT = {
   intro_blitz: "2, dann 5, dann 10 Sekunden vom Songanfang. Wer früher richtig tippt, bekommt mehr Punkte.",
   effects: "Der Song läuft rückwärts, schneller, als Mickymaus oder nur mit Bass. Welcher Song ist es?",
   lyrics: "Die Musik stoppt mitten im Text, alle tippen die nächsten Worte.",
+  title_guess: "Song hören und den Titel eintippen. Kleine Tippfehler zählen nicht.",
+  artist_guess: "Song hören und eintippen, wer ihn singt. Kleine Tippfehler zählen nicht.",
+  mixed: "Jede Runde eine andere Spielart: Titel, Interpret, Jahr, Intro-Blitz, Verfremdet und Lyrics.",
 };
