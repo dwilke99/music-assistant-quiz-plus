@@ -14,7 +14,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 from music_assistant_models.enums import EventType
-from music_assistant_models.media_items import Track
+from music_assistant_models.media_items import Album, Artist, SearchResults, Track
 
 from music_quiz_plus.game import TrackInfo
 
@@ -188,6 +188,18 @@ async def test_host_page_serves_form_and_options(mass: MusicAssistant) -> None:
     assert isinstance(page, web.Response)
     assert "Neues Spiel" in page.text
     assert "--primary: #03a9f4" in page.text
+    album = Album(item_id="a1", provider="library", name="Test tones", provider_mappings=set())
+    album.artists = [
+        Artist(item_id="r1", provider="library", name="Tester", provider_mappings=set())
+    ]
+    with patch.object(mass.music, "search", AsyncMock(return_value=SearchResults(albums=[album]))):
+        found = await plus.handle_page_request(
+            make_mocked_request("GET", "/api/search?q=Test"), "api/search"
+        )
+    items = json.loads(found.body)["items"]  # type: ignore[attr-defined]
+    assert items == [
+        {"uri": "library://album/a1", "name": "Test tones", "kind": "album", "subtitle": "Tester"}
+    ]
     qr = await plus.handle_page_request(make_mocked_request("GET", "/tv.svg"), "tv.svg")
     assert 'xmlns="http://www.w3.org/2000/svg"' in qr.text  # type: ignore[attr-defined]
     options = await plus.handle_page_request(

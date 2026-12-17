@@ -131,6 +131,7 @@ MAX_CLIPS: Final = 6
 CLIP_FILE: Final = "Musikquiz.wav"
 NO_CODE_SEGMENT: Final = "tv"
 KEEPALIVE_SECONDS: Final = 15.0
+SEARCH_LIMIT: Final = 8
 WEB_DIR: Final = Path(__file__).parent / "web"
 MAX_SOURCE_TRACKS: Final = 2000
 # how long after a round of the built-in quiz starts its track before moving it
@@ -776,6 +777,8 @@ class MusicQuizPlus(PluginProvider):
             return _json(self._host_state())
         if request.method == "GET" and path == "api/options":
             return _json(await self._host_options())
+        if request.method == "GET" and path == "api/search":
+            return _json(await self._search_sources(request.query.get("q", "")))
         if request.method == "GET" and path == "tv.svg":
             return web.Response(text=_qr_svg(self.companion_url, 6), content_type="image/svg+xml")
         if request.method != "POST" or not path.startswith("api/"):
@@ -827,6 +830,34 @@ class MusicQuizPlus(PluginProvider):
             "effects": [{"key": e.key, "label": e.label} for e in EFFECTS.values()],
             "ai_available": engine is not None,
         }
+
+    async def _search_sources(self, query: str) -> dict[str, Any]:
+        """Return playlists, albums and artists of the library and the music services."""
+        query = query.strip()[:100]
+        if len(query) < 2:
+            return {"items": []}
+        results = await self.mass.music.search(
+            query,
+            [MediaType.PLAYLIST, MediaType.ALBUM, MediaType.ARTIST],
+            limit=SEARCH_LIMIT,
+        )
+        items: list[dict[str, str]] = []
+        for kind, found in (
+            ("playlist", results.playlists),
+            ("album", results.albums),
+            ("artist", results.artists),
+        ):
+            for item in found:
+                if not item.uri:
+                    continue
+                artists = getattr(item, "artists", None) or []
+                subtitle = ", ".join(a.name for a in artists if getattr(a, "name", None))
+                if kind == "playlist":
+                    subtitle = getattr(item, "owner", None) or ""
+                items.append(
+                    {"uri": item.uri, "name": item.name, "kind": kind, "subtitle": subtitle}
+                )
+        return {"items": items}
 
     async def _host_action(self, action: str, body: dict[str, Any]) -> None:
         """Run an action of the host."""

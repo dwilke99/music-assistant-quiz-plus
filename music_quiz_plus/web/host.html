@@ -202,7 +202,7 @@ function showTv() {
 function openSetup() {
   if (!options) return;
   wiz = {
-    step: 0, mode: "year_guess", sources: new Set(), extra: "", search: "", name: "Musikquiz Plus",
+    step: 0, mode: "year_guess", sources: new Set(), names: {}, found: [], searching: false, extra: "", search: "", name: "Musikquiz Plus",
     player: options.players[0] ? options.players[0].id : "", teams: 0, rounds: 10, answer: 30, listen: 20,
     snippet: "smart", auto: 15, effects: new Set(DEFAULT_EFFECTS),
   };
@@ -240,20 +240,58 @@ function stepMode() {
   }).join("")}</div>`;
 }
 
+const KIND_ICONS = { playlist: "list-music", album: "disc-3", artist: "mic-vocal" };
+const KIND_NAMES = { playlist: "Playlist", album: "Album", artist: "Künstler" };
+const pickHtml = (i, ic, sub = "") => `<button class="pick ${wiz.sources.has(i.uri) ? "sel" : ""}" data-src="${esc(i.uri)}" data-name="${esc(i.name)}"><div class="icon-tile">${icon(ic)}</div><span class="name">${esc(i.name)}${sub ? `<small class="muted" style="display:block;font-weight:400;font-size:12px">${esc(sub)}</small>` : ""}</span><span class="mark">${icon("circle-check")}</span></button>`;
+
 function sourceItems() {
   const q = wiz.search.trim().toLowerCase();
-  const groups = [["Playlists", "list-music", options.playlists], ["Themen", "sparkles", options.themes], ["Genres", "disc-3", options.genres || []]];
-  return groups.map(([title, ic, items]) => {
+  let html = "";
+  if (q.length >= 2) {
+    const found = wiz.found.length
+      ? `<div class="pick-list">${wiz.found.map((i) => pickHtml(i, KIND_ICONS[i.kind] || "music", [KIND_NAMES[i.kind], i.subtitle].filter(Boolean).join(" · "))).join("")}</div>`
+      : `<p class="muted" style="font-size:14px">${wiz.searching ? "Suche läuft …" : "Keine Playlists, Alben oder Künstler gefunden."}</p>`;
+    html += `<div class="section-title">${icon("search")}Suchergebnisse</div>${found}`;
+  }
+  const groups = [["Playlists in der Bibliothek", "list-music", options.playlists], ["Themen", "sparkles", options.themes], ["Genres", "disc-3", options.genres || []]];
+  html += groups.map(([title, ic, items]) => {
     const shown = items.filter((i) => !q || i.name.toLowerCase().includes(q));
     if (!shown.length) return "";
-    return `<div class="section-title">${title}</div><div class="pick-list">${shown.map((i) => `<button class="pick ${wiz.sources.has(i.uri) ? "sel" : ""}" data-src="${esc(i.uri)}"><div class="icon-tile">${icon(ic)}</div><span class="name">${esc(i.name)}</span><span class="mark">${icon("circle-check")}</span></button>`).join("")}</div>`;
-  }).join("") || `<p class="muted" style="margin-top:12px">Nichts gefunden.</p>`;
+    return `<div class="section-title">${title}</div><div class="pick-list">${shown.map((i) => pickHtml(i, ic)).join("")}</div>`;
+  }).join("");
+  return html;
+}
+
+function selectedChips() {
+  if (!wiz.sources.size) return `<p class="muted" style="font-size:14px">Noch nichts ausgewählt. Suche nach Playlists, Alben oder Künstlern, oder wähle unten ein Thema.</p>`;
+  return `<div class="chips">${[...wiz.sources].map((uri) => `<button class="chip primary" data-unpick="${esc(uri)}" style="cursor:pointer;border:0;font:inherit;font-size:12px">${esc(wiz.names[uri] || uri)} ${icon("x")}</button>`).join("")}</div>`;
+}
+
+let searchTimer = null, searchSeq = 0;
+function runSearch() {
+  clearTimeout(searchTimer);
+  const q = wiz.search.trim();
+  wiz.found = [];
+  if (q.length < 2) return;
+  wiz.searching = true;
+  const seq = ++searchSeq;
+  searchTimer = setTimeout(async () => {
+    try {
+      const data = await api("api/search?q=" + encodeURIComponent(q));
+      if (seq !== searchSeq || !wiz) return;
+      wiz.found = data.items || [];
+    } catch (e) { if (wiz) wiz.found = []; }
+    if (seq !== searchSeq || !wiz) return;
+    wiz.searching = false;
+    if (wiz.step === 1) { $("sources").innerHTML = sourceItems(); bindSources(); }
+  }, 350);
 }
 
 function stepMusic() {
   return `<div class="section-title" style="margin-top:0">Musikquellen hinzufügen</div>
-    <div class="search">${icon("search")}<input class="input" id="search" placeholder="Playlists, Themen und Genres durchsuchen" value="${esc(wiz.search)}"></div>
+    <div class="search">${icon("search")}<input class="input" id="search" placeholder="Playlists, Alben oder Künstler suchen" value="${esc(wiz.search)}" autocomplete="off"></div>
     <div class="section-title">Ausgewählte Musik <span class="badge" id="srcCount">${wiz.sources.size} ${wiz.sources.size === 1 ? "Quelle" : "Quellen"}</span></div>
+    <div id="picked">${selectedChips()}</div>
     <div id="sources">${sourceItems()}</div>
     <label class="field" style="margin-top:16px">Weitere Quelle <small>URI eines Albums, Künstlers oder einer Playlist, optional</small><input class="input" id="extra" placeholder="z. B. library://playlist/12" value="${esc(wiz.extra)}"></label>`;
 }
@@ -281,7 +319,7 @@ function stepPlayback() {
 
 function stepSummary() {
   const mode = options.modes.find((m) => m.key === wiz.mode);
-  const names = [...options.playlists, ...options.themes, ...(options.genres || [])].filter((i) => wiz.sources.has(i.uri)).map((i) => i.name);
+  const names = [...wiz.sources].map((uri) => wiz.names[uri] || uri);
   if (wiz.extra.trim()) names.push(wiz.extra.trim());
   const player = options.players.find((p) => p.id === wiz.player);
   const rows = [
@@ -293,20 +331,29 @@ function stepSummary() {
     <div class="summary" style="margin-top:14px">${rows.map(([k, v]) => `<div><span>${k}</span><span>${esc(v)}</span></div>`).join("")}</div>`;
 }
 
+function updatePicked() {
+  $("srcCount").textContent = `${wiz.sources.size} ${wiz.sources.size === 1 ? "Quelle" : "Quellen"}`;
+  $("picked").innerHTML = selectedChips();
+  document.querySelectorAll("[data-src]").forEach((b) => b.classList.toggle("sel", wiz.sources.has(b.dataset.src)));
+  document.querySelectorAll("[data-unpick]").forEach((b) => { b.onclick = () => { wiz.sources.delete(b.dataset.unpick); updatePicked(); }; });
+  refreshGo();
+}
+function bindSources() {
+  document.querySelectorAll("#sources [data-src]").forEach((b) => {
+    b.onclick = () => {
+      const uri = b.dataset.src;
+      if (wiz.sources.has(uri)) wiz.sources.delete(uri); else { wiz.sources.add(uri); wiz.names[uri] = b.dataset.name; }
+      updatePicked();
+    };
+  });
+  document.querySelectorAll("[data-unpick]").forEach((b) => { b.onclick = () => { wiz.sources.delete(b.dataset.unpick); updatePicked(); }; });
+}
+
 function bindStep() {
   const body = $("body");
   body.querySelectorAll("[data-mode]").forEach((b) => { b.onclick = () => { wiz.mode = b.dataset.mode; renderSetup(); }; });
-  const bindSources = () => body.querySelectorAll("[data-src]").forEach((b) => {
-    b.onclick = () => {
-      const uri = b.dataset.src;
-      if (wiz.sources.has(uri)) wiz.sources.delete(uri); else wiz.sources.add(uri);
-      b.classList.toggle("sel", wiz.sources.has(uri));
-      $("srcCount").textContent = `${wiz.sources.size} ${wiz.sources.size === 1 ? "Quelle" : "Quellen"}`;
-      refreshGo();
-    };
-  });
   bindSources();
-  if ($("search")) $("search").oninput = (e) => { wiz.search = e.target.value; $("sources").innerHTML = sourceItems(); bindSources(); };
+  if ($("search")) $("search").oninput = (e) => { wiz.search = e.target.value; runSearch(); $("sources").innerHTML = sourceItems(); bindSources(); };
   if ($("extra")) $("extra").oninput = (e) => { wiz.extra = e.target.value; refreshGo(); };
   body.querySelectorAll("[data-num]").forEach((i) => { i.oninput = () => { wiz[i.dataset.num] = Number(i.value); }; });
   if ($("snippet")) $("snippet").onchange = (e) => { wiz.snippet = e.target.value; };
