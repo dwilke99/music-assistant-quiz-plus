@@ -174,7 +174,7 @@ function render() {
     const readyBtn = you.ready
       ? `<div class="result-box">${icon("hourglass")}<span class="muted">${s.waiting_next ? "Die nächste Runde wird vorbereitet …" : `Warte auf die anderen … ${readyCount} / ${s.players.length} bereit`}</span></div>`
       : `<button class="btn block" id="ready">${icon("skip-forward")}Bereit für die nächste Runde</button>`;
-    app.innerHTML = `${statusLine(s, "Die Auflösung")}${box}${card("Die Lösung", revealDetail(s, round, you))}${rankCard(s, { delta: true })}${readyBtn}`;
+    app.innerHTML = `${statusLine(s, "Die Auflösung")}${readyBtn}${box}${card("Die Lösung", revealDetail(s, round, you))}${rankCard(s, { delta: true })}`;
     if ($("ready")) $("ready").onclick = () => post("play/ready", { token }).catch((e) => { $("err").textContent = e.message; });
     return;
   }

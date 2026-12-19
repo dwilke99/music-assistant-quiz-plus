@@ -172,7 +172,7 @@ function roundCard(g) {
   }
   let body = "";
   if (round.lead_in) body += `<div class="muted">… ${esc(round.lead_in)}</div><div class="mask">${Array(round.answer_words || 1).fill("____").join(" ")}</div>`;
-  if (round.options && g.phase === "answering") body += `<div class="hints">${round.options.map((o, i) => `<span class="chip">${"ABCD"[i]}: ${esc(o)}</span>`).join("")}</div>`;
+  if (round.options && g.phase === "answering") body += `<div class="hints">${round.options.map((o, i) => `<span class="chip">${OPTION_KEYS[i] || i + 1}: ${esc(o)}</span>`).join("")}</div>`;
   return `<section class="card round-card" style="margin-top:14px"><div class="hints">${roundHints(g)}</div>${ringHtml()}<div class="prompt">${esc(roundPrompt(g))}</div>${body}</section>`;
 }
 

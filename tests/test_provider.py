@@ -175,7 +175,7 @@ async def test_phone_players_join_and_guess_the_year(mass: MusicAssistant) -> No
             async with session.get(f"{url}/play/state", params={"token": token}) as response:
                 phone = await response.json()
         assert phone["phase"] == "reveal"
-        assert phone["you"]["points"] == 7
+        assert phone["you"]["points"] == 700
         assert phone["current_round"]["answer_label"] == "Take On Me – a-ha"
         await plus._host_action("end", {})
 

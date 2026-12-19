@@ -12,8 +12,9 @@ import pytest
 from music_quiz_plus.game import (
     INTRO_POINTS,
     INTRO_STAGES,
-    Clip,
+    SHORT_FADE,
     AnswerStyle,
+    Clip,
     Difficulty,
     GameConfig,
     GameError,
@@ -146,10 +147,10 @@ async def test_year_game_from_lobby_to_end() -> None:
     assert reveal is not None
     assert reveal["current_round"]["year"] == year
     assert {g["name"]: g["points"] for g in reveal["current_round"]["guesses"]} == {
-        "Anna": 10,
-        "Ben": 5,
+        "Anna": 1000,
+        "Ben": 500,
     }
-    assert engine.player_state(ben)["you"]["points"] == 5
+    assert engine.player_state(ben)["you"]["points"] == 500
     assert not backend.played  # the clip plays on, no switch to the song itself
 
     await engine.next()
@@ -250,7 +251,7 @@ async def test_facts_game_listens_then_asks() -> None:
     reveal = engine.public_state()
     assert reveal is not None
     assert reveal["current_round"]["correct_option"] == "London"
-    assert reveal["players"][0]["points"] == 14  # 10 + speed bonus for 3 of 30 seconds
+    assert reveal["players"][0]["points"] == 1000  # the first right answer
     await engine.end()
 
 
@@ -333,8 +334,8 @@ async def test_teams_add_up_and_balance() -> None:
     state = engine.public_state()
     assert state is not None
     assert [(t["name"], t["score"], t["members"]) for t in state["teams"]] == [
-        ("Rot", 17, ["Anna", "Cleo"]),
-        ("Blau", 3, ["Ben"]),
+        ("Rot", 1700, ["Anna", "Cleo"]),
+        ("Blau", 300, ["Ben"]),
     ]
     await engine.end()
 
@@ -353,7 +354,7 @@ async def test_intro_blitz_gives_more_points_for_earlier_answers() -> None:
     question = game.rounds[0].question
     assert question is not None and len(question.options) == 4
     assert question.options[question.correct_index] == game.rounds[0].track.label
-    assert backend.clips[-1][2] == Clip(0.0, float(INTRO_STAGES[0]))
+    assert backend.clips[-1][2] == Clip(0.0, float(INTRO_STAGES[0]), fade_out=SHORT_FADE)
     state = engine.public_state()
     assert state is not None and state["current_round"]["stage"]["points"] == INTRO_POINTS[0]
     assert len(state["current_round"]["options"]) == 4
@@ -361,10 +362,10 @@ async def test_intro_blitz_gives_more_points_for_earlier_answers() -> None:
     await engine.answer(anna, question.correct_index)
     await engine._next_stage()
     await engine._next_stage()
-    assert backend.clips[-1][2] == Clip(0.0, float(INTRO_STAGES[2]))
+    assert backend.clips[-1][2] == Clip(0.0, float(INTRO_STAGES[2]), fade_out=SHORT_FADE)
     await engine.answer(ben, question.correct_index)
     assert game.phase == Phase.REVEAL
-    assert game.rounds[0].points == {anna: INTRO_POINTS[0], ben: INTRO_POINTS[2]}
+    assert game.rounds[0].points == {anna: 1000, ben: 150}  # second, and a third of it
     assert backend.played[-1][2] == 0.0
     await engine.end()
 
@@ -426,7 +427,7 @@ async def test_lyrics_mode_stops_and_scores_typed_words() -> None:
     assert state["current_round"]["lead_in"] and "lyric_answer" not in state["current_round"]
     await engine.answer(anna, task.answer.upper() + "!")
     await engine.answer(ben, "irgendwas")
-    assert game.rounds[0].points == {anna: 10, ben: 0}
+    assert game.rounds[0].points == {anna: 1000, ben: 0}
     reveal = engine.public_state()
     assert reveal is not None and reveal["current_round"]["lyric_answer"] == task.answer
     assert reveal["current_round"]["guesses"][0]["name"] == "Anna"
@@ -805,3 +806,30 @@ async def test_typed_titles_uncover_letters_and_allow_retries() -> None:
     assert points["Anna"] > 0 and points["Ben"] == 0
     assert "".join(state["current_round"]["mask"]) == title
     assert {g["text"] for g in state["current_round"]["guesses"]} == {title.lower(), "Yesterday"}
+
+
+async def test_right_answers_score_by_their_order() -> None:
+    """The first right answer gets 1000, then 750, 500 and 250 with four right answers."""
+    clock = Clock()
+    songs = [TrackInfo(uri=f"s{i}", title=f"Song {i}", artist=f"Band {i}") for i in range(8)]
+    engine = QuizEngine(FakeBackend(tracks=songs), lambda: None, clock=clock, rng=random.Random(2))
+    await engine.create(
+        GameConfig(
+            mode=GameMode.TITLE,
+            source_uris=["x"],
+            player_id="p",
+            round_count=1,
+            auto_advance_seconds=0,
+        )
+    )
+    while engine.game.preparing:
+        await asyncio.sleep(0.01)
+    tokens = [engine.join(name) for name in ("Anna", "Ben", "Cleo", "Dora", "Emil")]
+    await engine.start()
+    question = engine.game.rounds[0].question
+    wrong = (question.correct_index + 1) % len(question.options)
+    for index, token in enumerate(tokens):
+        clock.now += 1
+        await engine.answer(token, wrong if index == 2 else question.correct_index)
+    points = [engine.game.rounds[0].points[t] for t in tokens]
+    assert points == [1000, 750, 0, 500, 250]

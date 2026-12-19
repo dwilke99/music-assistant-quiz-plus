@@ -50,8 +50,9 @@ from .ai_questions import (
 from .effects import DEFAULT_EFFECTS, EFFECTS, Effect, clip_filters
 from .guessing import TypoTolerance, artist_variants, check_guess, title_variants
 from .hints import HintSpeed, HintTask, hint_artist, hint_title, make_hint
+from .lyrics import MAX_POINTS as LYRIC_MAX_POINTS
 from .lyrics import LyricTask, lyric_points, parse_lrc, pick_task
-from .scoring import question_points, year_points
+from .scoring import MAX_POINTS, order_points, year_points
 from .snippet import SnippetMode
 
 LOGGER = logging.getLogger(__name__)
@@ -65,6 +66,10 @@ AI_ATTEMPTS_PER_SONG: Final = 2
 SPARE_SONG_FACTOR: Final = 3
 # songs without a year to look up per round wanted, before the game makes do with fewer
 YEAR_LOOKUP_FACTOR: Final = 3
+# seconds a clip fades in and out, so it does not start or stop hard; short at a cut
+FADE_IN: Final = 1.5
+FADE_OUT: Final = 2.5
+SHORT_FADE: Final = 0.3
 # how long to wait for songs of the same or similar artists, for wrong answers
 RELATED_SECONDS: Final = 8.0
 # how long a song may take to find its synced lyrics
@@ -73,7 +78,7 @@ LYRICS_TIMEOUT: Final = 10
 COVER_BATCH: Final = 25
 # Intro-Blitz: seconds of the song per stage, points for a right answer in it, pause after it
 INTRO_STAGES: Final = (2, 5, 10)
-INTRO_POINTS: Final = (10, 6, 3)
+INTRO_POINTS: Final = (1000, 600, 300)
 INTRO_GAP: Final = 4.0
 # seconds the clip of a round plays longer than the answering time, for slow players
 CLIP_SLACK: Final = 10.0
@@ -204,6 +209,9 @@ class Clip:
     start: float
     duration: float | None
     filters: tuple[str, ...] = ()
+    # seconds the clip fades in at its start and out at its end
+    fade_in: float = 0.0
+    fade_out: float = 0.0
 
 
 @dataclass
@@ -1137,10 +1145,18 @@ class QuizEngine:
         """Return the clip a round plays while the players guess."""
         mode = game_round.mode
         if mode == GameMode.INTRO:
-            return Clip(0.0, float(INTRO_STAGES[min(game_round.stage, len(INTRO_STAGES) - 1)]))
+            # the song starts from its very beginning; only its cut is softened
+            seconds = float(INTRO_STAGES[min(game_round.stage, len(INTRO_STAGES) - 1)])
+            return Clip(0.0, seconds, fade_out=SHORT_FADE)
         if mode == GameMode.LYRICS and game_round.lyric is not None:
             task = game_round.lyric
-            return Clip(task.clip_start, round(task.cut_at - task.clip_start, 2))
+            # the last words before the cut must stay clear
+            return Clip(
+                task.clip_start,
+                round(task.cut_at - task.clip_start, 2),
+                fade_in=FADE_IN,
+                fade_out=SHORT_FADE,
+            )
         duration = self._window(config, mode) + CLIP_SLACK
         if mode in PLAY_ON_MODES and game_round.effect is None:
             duration += REVEAL_TAIL
@@ -1149,8 +1165,10 @@ class QuizEngine:
                 game_round.start_position,
                 duration * _tempo(game_round.effect),
                 tuple(clip_filters(None, game_round.effect)),
+                fade_in=FADE_IN,
+                fade_out=FADE_OUT,
             )
-        return Clip(game_round.start_position, duration)
+        return Clip(game_round.start_position, duration, fade_in=FADE_IN, fade_out=FADE_OUT)
 
     async def _start_round(self, index: int) -> None:
         """Play the song of a round and open it."""
@@ -1250,23 +1268,41 @@ class QuizEngine:
         self._set_timer(game.config.answer_seconds, self._reveal)
         self._changed()
 
-    def _points(self, game: Game, game_round: Round, answer: Answer) -> int:
-        """Return the points of an answer."""
+    def _round_points(self, game_round: Round) -> dict[str, int]:
+        """
+        Return the points of every answer of a round.
+
+        A year counts by how far off it is, lyrics by how many words are right; in every
+        other mode the order of the right answers counts, as in the built-in Music Quiz.
+        """
         mode = game_round.mode
+        answers = game_round.answers
         if mode == GameMode.YEAR_GUESS:
-            return year_points(int(answer.value), game_round.track.year or 0)
+            year = game_round.track.year or 0
+            return {t: year_points(int(a.value), year) for t, a in answers.items()}
         if mode == GameMode.LYRICS:
             assert game_round.lyric is not None
-            return lyric_points(str(answer.value), game_round.lyric.answer)
-        opened = game_round.listen_until or game_round.started_at or answer.at
+            share = MAX_POINTS // LYRIC_MAX_POINTS
+            return {
+                t: lyric_points(str(a.value), game_round.lyric.answer) * share
+                for t, a in answers.items()
+            }
         if game_round.hint is not None:
             # only right guesses are kept as answers before the reveal
-            return question_points(True, answer.at - opened, game.config.answer_seconds)
-        assert game_round.question is not None
-        correct = answer.value == game_round.question.correct_index
-        if mode == GameMode.INTRO:
-            return INTRO_POINTS[min(answer.stage, len(INTRO_POINTS) - 1)] if correct else 0
-        return question_points(correct, answer.at - opened, game.config.answer_seconds)
+            right = list(answers)
+        else:
+            assert game_round.question is not None
+            correct = game_round.question.correct_index
+            right = [t for t, a in answers.items() if a.value == correct]
+        right.sort(key=lambda token: answers[token].at)
+        points = {token: 0 for token in answers}
+        for token, value in order_points(right).items():
+            if mode == GameMode.INTRO:
+                # a later stage of the intro gives a share of the points
+                stage = min(answers[token].stage, len(INTRO_POINTS) - 1)
+                value = round(value * INTRO_POINTS[stage] / MAX_POINTS)
+            points[token] = value
+        return points
 
     def _reveal_position(self, game: Game, game_round: Round) -> float:
         """Return where the song itself plays on at the reveal."""
@@ -1291,8 +1327,7 @@ class QuizEngine:
             self._cancel_timer()
             self._stop_hints()
             game_round = game.rounds[game.current]
-            for token, answer in game_round.answers.items():
-                points = self._points(game, game_round, answer)
+            for token, points in self._round_points(game_round).items():
                 game_round.points[token] = points
                 if (player := game.players.get(token)) is not None:
                     player.score += points

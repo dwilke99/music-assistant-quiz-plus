@@ -622,7 +622,6 @@ class MusicQuizPlus(PluginProvider):
             if clip.duration:
                 trim.append(f"duration={clip.duration:.2f}")
             filters = [f"atrim={':'.join(trim)}", "asetpts=PTS-STARTPTS"] if trim else []
-            filters.extend(clip.filters)
             chunks = [
                 chunk
                 async for chunk in self.mass.streams.audio.get_media_stream(
@@ -630,6 +629,11 @@ class MusicQuizPlus(PluginProvider):
                 )
             ]
         pcm = b"".join(chunks)
+        if not pcm:
+            raise GameError("Der Ausschnitt ist leer.")
+        # the effect and the fades go on the cut PCM in a pass of their own, so they work
+        # alike whatever rate and format the music service streams in
+        pcm = await shape_clip(pcm, clip)
         if not pcm:
             raise GameError("Der Ausschnitt ist leer.")
         clip_id = secrets.token_urlsafe(12)
@@ -1077,6 +1081,47 @@ class MassBackend:
     async def ai_query(self, prompt: str) -> str:
         """Return the answer of the AI engine."""
         return await self._provider.ai_query(prompt)
+
+
+def clip_shaping_filters(clip: Clip) -> list[str]:
+    """Return the ffmpeg filters that put the effect and the fades on a cut clip."""
+    filters = list(clip.filters)
+    if clip.fade_in > 0:
+        filters.append(f"afade=t=in:d={clip.fade_in:.2f}")
+    if clip.fade_out > 0:
+        # a fade at the end without knowing the length: reversed, faded in, reversed back
+        filters.extend(["areverse", f"afade=t=in:d={clip.fade_out:.2f}", "areverse"])
+    return filters
+
+
+async def shape_clip(pcm: bytes, clip: Clip) -> bytes:
+    """Return the PCM of a clip with its effect and fades, through ffmpeg."""
+    filters = clip_shaping_filters(clip)
+    if not filters:
+        return pcm
+    raw = ["-f", "s16le", "-ar", str(CLIP_FORMAT.sample_rate), "-ac", "2"]
+    process = await asyncio.create_subprocess_exec(
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        *raw,
+        "-i",
+        "pipe:0",
+        "-af",
+        ",".join(filters),
+        *raw,
+        "pipe:1",
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    out, err = await process.communicate(pcm)
+    if process.returncode != 0:
+        raise GameError(
+            f"Der Effekt ließ sich nicht anwenden: {err.decode(errors='replace')[:200]}"
+        )
+    return out
 
 
 def release_year(track: Track) -> int | None:

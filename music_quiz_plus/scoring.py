@@ -4,18 +4,17 @@ from __future__ import annotations
 
 from typing import Final
 
+# the most points of a round, as in the built-in Music Quiz
+MAX_POINTS: Final = 1000
 # points for a year guess by how many years it is off
 YEAR_POINTS: Final[tuple[tuple[int, int], ...]] = (
-    (0, 10),
-    (1, 7),
-    (2, 5),
-    (3, 3),
-    (5, 2),
-    (10, 1),
+    (0, 1000),
+    (1, 700),
+    (2, 500),
+    (3, 300),
+    (5, 200),
+    (10, 100),
 )
-# a right answer to a question, and the most a quick answer adds
-QUESTION_POINTS: Final = 10
-MAX_SPEED_BONUS: Final = 5
 
 
 def year_points(guess: int | None, year: int) -> int:
@@ -34,17 +33,18 @@ def year_points(guess: int | None, year: int) -> int:
     return 0
 
 
-def question_points(correct: bool, answered_after: float, answer_window: float) -> int:
+def order_points(right_in_order: list[str], max_points: int = MAX_POINTS) -> dict[str, int]:
     """
-    Return the points of an answer to a question: a right answer and a bonus for speed.
+    Return the points of the right answers by their order, as the built-in Music Quiz does.
 
-    :param correct: Whether the answer is right.
-    :param answered_after: Seconds between the question showing and the answer.
-    :param answer_window: Seconds the players have to answer.
+    The first gets all points, the last a share by how many were right: with four right
+    answers 1000, 750, 500 and 250.
+
+    :param right_in_order: The players who answered right, the fastest first.
+    :param max_points: The points of the first.
     """
-    if not correct:
-        return 0
-    if answer_window <= 0:
-        return QUESTION_POINTS
-    share_left = max(0.0, 1.0 - answered_after / answer_window)
-    return QUESTION_POINTS + round(MAX_SPEED_BONUS * share_left)
+    count = len(right_in_order)
+    return {
+        token: round(max_points * (count - index) / count)
+        for index, token in enumerate(right_in_order)
+    }
