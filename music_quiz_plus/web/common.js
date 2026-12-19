@@ -122,8 +122,23 @@ function roundHints(s) {
   if (s.round_mode_label && s.round_mode_label !== s.mode_label) hints.push(`<span class="chip primary">${icon(modeIcon(s))}${esc(s.round_mode_label)}</span>`);
   if (round.stage) hints.push(`<span class="chip">${icon("timer")}Stufe ${round.stage.index + 1} / ${round.stage.count} · ${round.stage.seconds} s</span><span class="chip primary">${round.stage.points} Punkte</span>`);
   if (round.effect) hints.push(`<span class="chip">${icon("audio-waveform")}${esc(round.effect)}</span>`);
+  if (round.hints && round.hints.count) hints.push(`<span class="chip">${icon("text-cursor-input")}${round.hints.shown} von ${round.hints.count} Hinweisen</span>`);
   return hints.join("");
 }
+
+// The answer to type, with its hidden letters as empty boxes and its words kept together.
+function maskHtml(mask) {
+  const words = [];
+  let word = [];
+  for (const c of mask) {
+    if (c === " ") { words.push(word); word = []; continue; }
+    word.push(c === null ? `<span class="tile"></span>` : /[\p{L}\p{N}]/u.test(c) ? `<span class="tile on">${esc(c)}</span>` : `<span class="tile sep">${esc(c)}</span>`);
+  }
+  words.push(word);
+  return `<div class="letters">${words.map((w) => `<span class="word">${w.join("")}</span>`).join("")}</div>`;
+}
+
+const OPTION_KEYS = "ABCDEFGH";
 
 // What each game mode is about, for the setup and the join screen.
 const MODE_TEXT = {
@@ -133,8 +148,8 @@ const MODE_TEXT = {
   intro_blitz: "2, dann 5, dann 10 Sekunden vom Songanfang. Wer früher richtig tippt, bekommt mehr Punkte.",
   effects: "Der Song läuft rückwärts, schneller, als Mickymaus oder nur mit Bass. Welcher Song ist es?",
   lyrics: "Die Musik stoppt mitten im Text, alle tippen die nächsten Worte.",
-  title_guess: "Song hören und den Titel erraten: aus 4 oder 6 Antworten wählen oder, auf Schwer, eintippen.",
-  artist_guess: "Song hören und erraten, wer singt: aus 4 oder 6 Antworten wählen oder, auf Schwer, eintippen.",
+  title_guess: "Song hören und den Titel erraten: aus den Antworten wählen oder eintippen, während nach und nach Buchstaben erscheinen.",
+  artist_guess: "Song hören und erraten, wer singt: aus den Antworten wählen oder eintippen, während nach und nach Buchstaben erscheinen.",
   mixed: "Jede Runde eine andere Spielart: Titel, Interpret, Jahr, Intro-Blitz, Verfremdet und Lyrics.",
 };
 

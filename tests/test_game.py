@@ -13,6 +13,7 @@ from music_quiz_plus.game import (
     INTRO_POINTS,
     INTRO_STAGES,
     Clip,
+    AnswerStyle,
     Difficulty,
     GameConfig,
     GameError,
@@ -21,6 +22,8 @@ from music_quiz_plus.game import (
     QuizEngine,
     TrackInfo,
 )
+from music_quiz_plus.guessing import TypoTolerance
+from music_quiz_plus.hints import HintSpeed
 from music_quiz_plus.snippet import SnippetMode
 
 SONGS = [
@@ -42,6 +45,8 @@ class FakeBackend:
         self.stopped: list[str] = []
         self.lyrics: dict[str, str] = {}
         self.clips_fail = False
+        self.related: list[TrackInfo] = []
+        self.related_asked: list[bool] = []
 
     async def load_tracks(self, source_uris: list[str]) -> list[TrackInfo]:
         return list(self.tracks)
@@ -65,6 +70,10 @@ class FakeBackend:
 
     async def get_lyrics(self, track: TrackInfo) -> str | None:
         return self.lyrics.get(track.uri)
+
+    async def related_tracks(self, track: TrackInfo, similar: bool) -> list[TrackInfo]:
+        self.related_asked.append(similar)
+        return list(self.related)
 
     async def stop(self, player_id: str) -> None:
         self.stopped.append(player_id)
@@ -552,7 +561,8 @@ async def test_title_and_artist_rounds_take_typed_answers() -> None:
                 player_id="p",
                 round_count=1,
                 auto_advance_seconds=0,
-                difficulty=Difficulty.HARD,
+                answer_style=AnswerStyle.TYPE,
+                hint_speed=HintSpeed.SLOW,
             )
         )
         while engine.game.preparing:
@@ -562,6 +572,7 @@ async def test_title_and_artist_rounds_take_typed_answers() -> None:
         track = engine.game.rounds[0].track
         await engine.answer(anna, right.format(track.uri[1:]))
         await engine.answer(ben, "keine Ahnung")
+        await engine.reveal()
         state = engine.public_state()
         assert state["quiz_type"] == mode.value
         assert state["current_round"]["text_answer"] in (track.title, track.artist)
@@ -688,10 +699,14 @@ async def test_final_state_has_each_players_record() -> None:
     assert ben_state["right"] == 0 and "fastest" not in ben_state
 
 
-async def test_title_and_artist_offer_options_by_difficulty() -> None:
-    """Easy gives four options, medium six; the right one scores."""
+async def test_title_and_artist_offer_the_chosen_number_of_options() -> None:
+    """The host chooses how many options show; the right one scores."""
     songs = [TrackInfo(uri=f"s{i}", title=f"Song {i}", artist=f"Band {i}") for i in range(10)]
-    for difficulty, count in ((Difficulty.EASY, 4), (Difficulty.MEDIUM, 6)):
+    for difficulty, count in (
+        (Difficulty.EASY, 4),
+        (Difficulty("medium"), 6),
+        (Difficulty.HARD, 2),
+    ):
         engine = QuizEngine(FakeBackend(tracks=songs), lambda: None, rng=random.Random(5))
         await engine.create(
             GameConfig(
@@ -701,6 +716,7 @@ async def test_title_and_artist_offer_options_by_difficulty() -> None:
                 round_count=1,
                 auto_advance_seconds=0,
                 difficulty=difficulty,
+                option_count=count,
             )
         )
         while engine.game.preparing:
@@ -712,3 +728,80 @@ async def test_title_and_artist_offer_options_by_difficulty() -> None:
         assert len(options) == count and game_round.track.artist in options
         await engine.answer(anna, game_round.question.correct_index)
         assert engine.public_state()["players"][0]["points"] > 0
+
+
+async def test_hard_title_options_come_from_similar_songs() -> None:
+    """On hard the wrong titles are similar songs first; on easy no lookup is made."""
+    songs = [TrackInfo(uri=f"s{i}", title=f"Song {i}", artist=f"Band {i}") for i in range(10)]
+    similar = [TrackInfo(uri=f"x{i}", title=f"Ähnlich {i}", artist="Andere") for i in range(3)]
+    for difficulty in (Difficulty.HARD, Difficulty.EASY):
+        backend = FakeBackend(tracks=songs)
+        backend.related = similar
+        engine = QuizEngine(backend, lambda: None, rng=random.Random(1))
+        await engine.create(
+            GameConfig(
+                mode=GameMode.TITLE,
+                source_uris=["x"],
+                player_id="p",
+                round_count=1,
+                auto_advance_seconds=0,
+                difficulty=difficulty,
+                option_count=4,
+            )
+        )
+        while engine.game.preparing:
+            await asyncio.sleep(0.01)
+        options = set(engine.game.rounds[0].question.options)
+        if difficulty == Difficulty.HARD:
+            assert backend.related_asked == [True]
+            assert {t.title for t in similar} <= options
+        else:
+            assert backend.related_asked == []
+            assert not {t.title for t in similar} & options
+
+
+async def test_typed_titles_uncover_letters_and_allow_retries() -> None:
+    """A typed round shows a mask, takes several tries and ends when all found it."""
+    now = [1000.0]
+    songs = [
+        TrackInfo(uri=f"s{i}", title=f"Wonderful Day {i}", artist=f"Band {i}") for i in range(3)
+    ]
+    engine = QuizEngine(
+        FakeBackend(tracks=songs), lambda: None, clock=lambda: now[0], rng=random.Random(4)
+    )
+    await engine.create(
+        GameConfig(
+            mode=GameMode.TITLE,
+            source_uris=["x"],
+            player_id="p",
+            round_count=1,
+            answer_seconds=30,
+            auto_advance_seconds=0,
+            answer_style=AnswerStyle.TYPE,
+            typo_tolerance=TypoTolerance.STRICT,
+        )
+    )
+    while engine.game.preparing:
+        await asyncio.sleep(0.01)
+    anna, ben = engine.join("Anna"), engine.join("Ben")
+    await engine.start()
+    game_round = engine.game.rounds[0]
+    title = game_round.track.title
+    mask = engine.public_state()["current_round"]["mask"]
+    assert len(mask) == len(title) and all(c is None for c, t in zip(mask, title) if t.isalnum())
+    now[0] += 20
+    shown = engine.public_state()["current_round"]["mask"]
+    assert 0 < sum(1 for c in shown if c) < sum(1 for t in title if t.isalnum())
+    await engine.answer(anna, "Wonderfull Dey " + title[-1])
+    you = engine.player_state(anna)["you"]
+    assert you["attempts"][0]["close"] is True and not you["solved"]
+    await engine.answer(anna, title.lower())
+    assert engine.player_state(anna)["you"]["solved"]
+    await engine.answer(ben, "Yesterday")
+    assert engine.public_state()["phase"] == "answering"
+    await engine.reveal()
+    state = engine.public_state()
+    points = {p["name"]: p["points"] for p in state["players"]}
+    assert points["Anna"] > 0 and points["Ben"] == 0
+    assert "".join(state["current_round"]["mask"]) == title
+    assert {g["text"] for g in state["current_round"]["guesses"]} == {title.lower(), "Yesterday"}

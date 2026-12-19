@@ -265,6 +265,7 @@ def choice_question(
     rng: random.Random | None = None,
     explanation: str = "",
     option_count: int = 4,
+    keep_order: bool = False,
 ) -> BackgroundQuestion | None:
     """
     Return a multiple-choice question from a right answer and candidates for wrong ones.
@@ -275,12 +276,14 @@ def choice_question(
     :param rng: Random source for the wrong answers and the order.
     :param explanation: Shown at the reveal.
     :param option_count: How many options, the right one included.
+    :param keep_order: Take the candidates in their order, best first, instead of at random.
     """
     rng = rng or random.Random()
     seen = {_normalize(correct)}
     wrong: list[str] = []
     pool = list(candidates)
-    rng.shuffle(pool)
+    if not keep_order:
+        rng.shuffle(pool)
     for candidate in pool:
         key = _normalize(candidate)
         if candidate and key and key not in seen:

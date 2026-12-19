@@ -135,7 +135,21 @@ function render() {
   }
   if (s.phase === "answering" && round) {
     const head = `${statusLine(s, "Die Antworten sind jetzt verfügbar!")}<div class="timer-bar"><div></div></div>`;
-    if (you.answer !== undefined && you.answer !== null) {
+    const solving = round.mask && !you.solved;
+    // a new letter only updates the letters, so the keyboard stays open while typing
+    if (solving && $("words") && app.dataset.round === String(round.index)) {
+      $("mask").innerHTML = maskHtml(round.mask);
+      $("tries").innerHTML = triesHtml(you);
+      document.querySelector("#app .hints").innerHTML = roundHints(s);
+      tickTimers(s); return;
+    }
+    app.dataset.round = solving ? String(round.index) : "";
+    if (round.mask && you.solved) {
+      app.innerHTML = `${head}<div class="result-box good">${icon("party-popper")}<h2>Gefunden!</h2><b>${esc(you.answer)}</b><span class="muted">Warte auf die anderen …</span></div>${guessedCard(s)}${rankCard(s)}`;
+    } else if (solving) {
+      app.innerHTML = `${head}<div class="hints">${roundHints(s)}</div><div id="answer" style="display:flex;flex-direction:column;gap:12px"></div>${guessedCard(s)}${rankCard(s)}`;
+      renderHinted($("answer"), round, TYPED[s.quiz_type] || "Antwort", you);
+    } else if (you.answer !== undefined && you.answer !== null) {
       const shown = isChoice(s) ? round.options[you.answer] : you.answer;
       app.innerHTML = `${head}<div class="result-box">${icon("circle-check")}<h2>Antwort gespeichert</h2><b>${esc(shown)}</b><span class="muted">Warte auf die anderen …</span></div>${guessedCard(s)}${rankCard(s)}`;
     } else {
@@ -198,7 +212,7 @@ function revealDetail(s, round, you) {
   if (isChoice(s)) {
     return `<p style="margin:10px 0">${esc(round.question || "")}</p><div class="options">${round.options.map((o, i) => {
       const cls = o === round.correct_option ? "right" : i === you.answer ? "wrong" : "";
-      return `<button class="option ${cls}" disabled><span class="key">${"ABCD"[i] || i + 1}</span>${esc(o)}</button>`; }).join("")}</div>
+      return `<button class="option ${cls}" disabled><span class="key">${OPTION_KEYS[i] || i + 1}</span>${esc(o)}</button>`; }).join("")}</div>
       ${round.explanation ? `<p class="muted" style="margin-top:10px">${esc(round.explanation)}</p>` : ""}<div style="margin-top:12px">${line}</div>`;
   }
   if (TYPED[s.quiz_type] && !isChoice(s)) return `<p class="muted" style="margin:10px 0 4px">${esc(TYPED[s.quiz_type])}</p><p style="font-weight:700;font-size:20px;color:var(--primary)">${esc(round.text_answer || "")}</p><div style="margin-top:12px">${line}</div>`;
@@ -233,9 +247,39 @@ function renderTyped(box, round, label) {
   $("send").onclick = () => send(typed);
 }
 
+function triesHtml(you) {
+  const tries = you.attempts || [];
+  if (!tries.length) return "";
+  const close = tries.length && tries[tries.length - 1].close ? `<p class="muted" style="margin:6px 0 0">Knapp daneben!</p>` : "";
+  return `<div class="attempts">${tries.map((t) => `<span class="chip ${t.close ? "close" : ""}">${esc(t.text)}</span>`).join("")}</div>${close}
+    <p class="muted" style="margin:6px 0 0;font-size:13px">Noch ${you.attempts_left} Versuche</p>`;
+}
+
+function renderHinted(box, round, label, you) {
+  box.innerHTML = `<div class="prompt">${esc(round.question || "")}</div><div id="mask">${maskHtml(round.mask)}</div>
+    <label class="field">${esc(label)}<div class="row-input"><input class="input" id="words" placeholder="Gib die Antwort ein …" autocomplete="off" autocapitalize="off" value="${esc(typed)}">
+    <button class="btn" id="send">${icon("check")}Erraten</button></div></label><div id="tries">${triesHtml(you)}</div>`;
+  $("words").oninput = (e) => { typed = e.target.value; };
+  $("words").onkeydown = (e) => { if (e.key === "Enter") guess(); };
+  $("send").onclick = () => guess();
+}
+
+async function guess() {
+  const value = typed;
+  if (sending || !value.trim()) return;
+  sending = true;
+  try {
+    await post("play/answer", { token, value });
+    $("err").textContent = "";
+    typed = "";
+    if ($("words")) { $("words").value = ""; $("words").focus(); }
+  } catch (e) { $("err").textContent = e.message; }
+  finally { sending = false; }
+}
+
 function renderQuestion(box, round) {
   box.innerHTML = `<div class="prompt">${esc(round.question)}</div>
-    <div class="options">${round.options.map((o, i) => `<button class="option" data-i="${i}"><span class="key">${"ABCD"[i] || i + 1}</span>${esc(o)}</button>`).join("")}</div>`;
+    <div class="options">${round.options.map((o, i) => `<button class="option" data-i="${i}"><span class="key">${OPTION_KEYS[i] || i + 1}</span>${esc(o)}</button>`).join("")}</div>`;
   box.querySelectorAll(".option").forEach((b) => { b.onclick = () => send(Number(b.dataset.i)); });
 }
 

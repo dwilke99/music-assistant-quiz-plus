@@ -140,8 +140,8 @@ function stageHtml(s, round) {
   }
   let extra = "";
   if (round.lead_in) extra += `<div class="label" style="font-size:22px">… ${esc(round.lead_in)}</div><div class="mask">${Array(round.answer_words || 1).fill("_____").join(" ")}</div>`;
-  if (round.mask) extra += `<div class="mask">${round.mask.map((c) => (c === null ? "_" : esc(c))).join("")}</div>`;
-  if (round.options) extra += `<div class="options">${round.options.map((o, i) => `<div class="option"><span class="key">${"ABCD"[i] || i + 1}</span>${esc(o)}</div>`).join("")}</div>`;
+  if (round.mask) extra += maskHtml(round.mask);
+  if (round.options) extra += `<div class="options">${round.options.map((o, i) => `<div class="option"><span class="key">${OPTION_KEYS[i] || i + 1}</span>${esc(o)}</div>`).join("")}</div>`;
   if (round.timeline && round.timeline.length) extra += `<div class="guesses">${round.timeline.map((e) => `<span class="chip">${esc(e.year ?? "?")}</span>`).join("")}</div>`;
   const ring = round.options ? ringHtml("small") : ringHtml();
   return `<div class="hints">${roundHints(s)}</div>${ring}<div class="prompt">${esc(roundPrompt(s))}</div>${extra}`;

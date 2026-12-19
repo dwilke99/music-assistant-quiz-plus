@@ -48,7 +48,8 @@ from .ai_questions import (
     parse_question,
 )
 from .effects import DEFAULT_EFFECTS, EFFECTS, Effect, clip_filters
-from .guessing import artist_variants, matches, title_variants
+from .guessing import TypoTolerance, artist_variants, check_guess, title_variants
+from .hints import HintSpeed, HintTask, hint_artist, hint_title, make_hint
 from .lyrics import LyricTask, lyric_points, parse_lrc, pick_task
 from .scoring import question_points, year_points
 from .snippet import SnippetMode
@@ -64,6 +65,8 @@ AI_ATTEMPTS_PER_SONG: Final = 2
 SPARE_SONG_FACTOR: Final = 3
 # songs without a year to look up per round wanted, before the game makes do with fewer
 YEAR_LOOKUP_FACTOR: Final = 3
+# how long to wait for songs of the same or similar artists, for wrong answers
+RELATED_SECONDS: Final = 8.0
 # how long a song may take to find its synced lyrics
 LYRICS_TIMEOUT: Final = 10
 # songs per AI request when looking for cover versions
@@ -137,16 +140,29 @@ MIXED_MODES: Final = (
 
 
 class Difficulty(StrEnum):
-    """How hard the answers are to find."""
+    """How close the wrong answers come to the right one."""
 
-    EASY = "easy"
-    MEDIUM = "medium"
-    HARD = "hard"
+    EASY = "easy"  # other songs of the sources
+    NORMAL = "normal"  # songs of the same artist first
+    HARD = "hard"  # similar songs and artists first
+
+    @classmethod
+    def _missing_(cls, value: object) -> Difficulty | None:
+        """Take the name of version 0.5.0 for normal."""
+        return cls.NORMAL if value == "medium" else None
 
 
-# options of the multiple-choice modes the game makes itself, by difficulty; titles and
-# artists are typed on hard
-CHOICE_COUNT: Final = {Difficulty.EASY: 4, Difficulty.MEDIUM: 6, Difficulty.HARD: 8}
+class AnswerStyle(StrEnum):
+    """How titles and artists are answered."""
+
+    CHOICE = "choice"  # pick one of the options
+    TYPE = "type"  # type it while letters are uncovered
+
+
+MIN_OPTIONS: Final = 2
+MAX_OPTIONS: Final = 8
+# most attempts a player has to type a title or artist in one round
+MAX_ATTEMPTS: Final = 10
 
 
 class Phase(StrEnum):
@@ -206,7 +222,11 @@ class GameConfig:
     language: str = "Deutsch"
     teams: int = 0
     effects: tuple[str, ...] = DEFAULT_EFFECTS
-    difficulty: Difficulty = Difficulty.EASY
+    difficulty: Difficulty = Difficulty.NORMAL
+    answer_style: AnswerStyle = AnswerStyle.CHOICE
+    option_count: int = 4
+    hint_speed: HintSpeed = HintSpeed.NORMAL
+    typo_tolerance: TypoTolerance = TypoTolerance.NORMAL
 
     def validate(self) -> None:
         """Raise GameError for settings out of range."""
@@ -222,6 +242,8 @@ class GameConfig:
             raise GameError("Die Hörzeit muss zwischen 5 und 90 Sekunden liegen.")
         if not 0 <= self.auto_advance_seconds <= 120:
             raise GameError("Das automatische Weiter muss zwischen 0 und 120 Sekunden liegen.")
+        if not MIN_OPTIONS <= self.option_count <= MAX_OPTIONS:
+            raise GameError(f"Es gehen {MIN_OPTIONS} bis {MAX_OPTIONS} Antwortmöglichkeiten.")
         if self.teams not in (0, 2, 3, 4):
             raise GameError("Es gehen 2, 3 oder 4 Teams.")
         if self.mode in (GameMode.EFFECTS, GameMode.MIXED):
@@ -259,6 +281,10 @@ class Round:
     ready: set[str] = field(default_factory=set)
     # until when the clip of the round plays, None when the song itself plays
     clip_until: float | None = None
+    # the typed title or artist with its letters uncovered over the round
+    hint: HintTask | None = None
+    # wrong typed guesses per player, with whether they came close
+    attempts: dict[str, list[tuple[str, bool]]] = field(default_factory=dict)
 
 
 @dataclass
@@ -301,6 +327,9 @@ class Backend(Protocol):
 
     async def find_year(self, track: TrackInfo) -> int | None:
         """Look up the release year of a song that came without one, None when unknown."""
+
+    async def related_tracks(self, track: TrackInfo, similar: bool) -> list[TrackInfo]:
+        """Return songs of the same artist, or similar songs and artists when similar is true."""
 
 
 @dataclass
@@ -345,6 +374,7 @@ class QuizEngine:
         self.game: Game | None = None
         self._prepare_task: asyncio.Task[None] | None = None
         self._timer: asyncio.Task[None] | None = None
+        self._hint_task: asyncio.Task[None] | None = None
         self._background: set[asyncio.Task[None]] = set()
         self._lock = asyncio.Lock()
         # what the AI said about a song in this server run
@@ -399,6 +429,7 @@ class QuizEngine:
     async def end(self) -> None:
         """End the game and stop the music."""
         self._cancel_timer()
+        self._stop_hints()
         if self._prepare_task is not None:
             self._prepare_task.cancel()
             self._prepare_task = None
@@ -474,6 +505,9 @@ class QuizEngine:
         if token in game_round.answers:
             raise GameError("Du hast schon geantwortet.")
         mode = game_round.mode
+        if game_round.hint is not None:
+            await self._guess(game, game_round, token, value)
+            return
         checked: int | str
         if mode in TEXT_MODES and game_round.question is None:
             checked = " ".join(str(value or "").split())[:MAX_TEXT_ANSWER]
@@ -493,6 +527,60 @@ class QuizEngine:
         self._changed()
         if len(game_round.answers) >= len(game.players):
             await self._reveal()
+
+    async def _guess(self, game: Game, game_round: Round, token: str, value: Any) -> None:
+        """Check a typed title or artist: right ends the round for the player, wrong may retry."""
+        assert game_round.hint is not None
+        text = " ".join(str(value or "").split())[:MAX_TEXT_ANSWER]
+        if not text:
+            raise GameError("Bitte eine Antwort eintippen.")
+        attempts = game_round.attempts.setdefault(token, [])
+        if len(attempts) >= MAX_ATTEMPTS:
+            raise GameError("Keine Versuche mehr in dieser Runde.")
+        elapsed = self._clock() - (game_round.started_at or self._clock())
+        track = game_round.track
+        accepted = (
+            [game_round.hint.answer, *title_variants(track.title)]
+            if game_round.mode == GameMode.TITLE
+            else [game_round.hint.answer, *artist_variants(track.artist)]
+        )
+        right, close = check_guess(
+            text,
+            accepted,
+            game.config.typo_tolerance,
+            # typing only the shown letters must never be enough
+            max_typos=game_round.hint.hidden(elapsed) - 1,
+        )
+        if right:
+            game_round.answers[token] = Answer(text, self._clock(), game_round.stage)
+        else:
+            attempts.append((text, close))
+        self._changed()
+        if len(game_round.answers) >= len(game.players):
+            await self._reveal()
+
+    def _start_hints(self, game: Game, game_round: Round) -> None:
+        """Tell the screens each time a letter shows."""
+        self._stop_hints()
+        hint = game_round.hint
+        started = game_round.started_at
+        if hint is None or started is None or not hint.times:
+            return
+
+        async def _run() -> None:
+            for at in hint.times:
+                await asyncio.sleep(max(started + at - self._clock(), 0))
+                if self.game is not game or game.phase != Phase.ANSWERING:
+                    return
+                self._changed()
+
+        self._hint_task = asyncio.create_task(_run())
+
+    def _stop_hints(self) -> None:
+        """Stop telling the screens about letters."""
+        task, self._hint_task = self._hint_task, None
+        if task is not None and task is not asyncio.current_task():
+            task.cancel()
 
     # ---- states ----
 
@@ -551,6 +639,13 @@ class QuizEngine:
         you: dict[str, Any] = {"name": player.name, "score": player.score, "team": player.team}
         if game_round is not None and token in game_round.answers:
             you["answer"] = game_round.answers[token].value
+        if game_round is not None and game_round.hint is not None:
+            attempts = game_round.attempts.get(token, [])
+            you["attempts"] = [{"text": text, "close": close} for text, close in attempts]
+            you["attempts_left"] = max(MAX_ATTEMPTS - len(attempts), 0)
+            you["solved"] = (
+                token in game_round.answers and game.phase == Phase.ANSWERING
+            ) or game_round.points.get(token, 0) > 0
         if game_round is not None and game.phase == Phase.REVEAL:
             you["points"] = game_round.points.get(token, 0)
             you["ready"] = token in game_round.ready
@@ -573,6 +668,10 @@ class QuizEngine:
             "player_id": game.config.player_id,
             "teams": game.config.teams,
             "difficulty": game.config.difficulty.value,
+            "answer_style": game.config.answer_style.value,
+            "option_count": game.config.option_count,
+            "hint_speed": game.config.hint_speed.value,
+            "typo_tolerance": game.config.typo_tolerance.value,
         }
         state["auto_advance_at"] = game.auto_advance_at
         return state
@@ -661,10 +760,18 @@ class QuizEngine:
         if game_round.lyric is not None and game.phase != Phase.LISTENING:
             state["lead_in"] = game_round.lyric.lead_in
             state["answer_words"] = len(game_round.lyric.answer.split())
-        if mode == GameMode.TITLE and question is None:
-            state["question"] = "Wie heißt der Song?"
-        if mode == GameMode.ARTIST and question is None:
-            state["question"] = "Wer singt das?"
+        if game_round.hint is not None:
+            state["question"] = (
+                "Wie heißt der Song?" if mode == GameMode.TITLE else "Wer singt das?"
+            )
+            elapsed = None if revealed else self._clock() - (game_round.started_at or 0)
+            state["mask"] = game_round.hint.mask(elapsed)
+            state["hints"] = {
+                "shown": len(game_round.hint.times)
+                if elapsed is None
+                else game_round.hint.shown(elapsed),
+                "count": len(game_round.hint.times),
+            }
         if not revealed:
             return state
         track = game_round.track
@@ -672,7 +779,7 @@ class QuizEngine:
         state["image_url"] = track.image_url
         state["year"] = track.year
         names = {p.token: p.name for p in game.players.values()}
-        if mode in (GameMode.YEAR_GUESS, *TEXT_MODES):
+        if mode == GameMode.YEAR_GUESS or (mode in TEXT_MODES and question is None):
             guesses = [
                 {
                     "name": names.get(token, "?"),
@@ -822,12 +929,8 @@ class QuizEngine:
                     last_category = question.category
                     game_round.question = question
                 elif mode in (GameMode.INTRO, GameMode.EFFECTS):
-                    game_round.question = choice_question(
-                        "Welcher Song ist das?",
-                        track.label,
-                        [t.label for t in tracks if t.uri != track.uri],
-                        rng=self._rng,
-                        option_count=CHOICE_COUNT[config.difficulty],
+                    game_round.question = await self._song_question(
+                        config, track, tracks, mode, "Welcher Song ist das?"
                     )
                     if game_round.question is None:
                         continue
@@ -840,25 +943,27 @@ class QuizEngine:
                     game_round.start_position = game_round.lyric.clip_start
                 elif mode == GameMode.YEAR_GUESS and not track.year:
                     continue
-                elif mode in (GameMode.TITLE, GameMode.ARTIST) and (
-                    config.difficulty != Difficulty.HARD
-                ):
-                    # same artist titles make good wrong answers for a title, other
-                    # artists for an artist
-                    if mode == GameMode.TITLE:
-                        correct = track.title
-                        pool = [t.title for t in tracks if t.uri != track.uri]
-                    else:
-                        correct = track.artist
-                        pool = [t.artist for t in tracks if t.artist != track.artist]
-                    game_round.question = choice_question(
-                        "Wie heißt der Song?" if mode == GameMode.TITLE else "Wer singt das?",
-                        correct,
-                        pool,
-                        rng=self._rng,
-                        option_count=CHOICE_COUNT[config.difficulty],
-                    )
-                    # with too few other songs for options, the answer is typed
+                elif mode in (GameMode.TITLE, GameMode.ARTIST):
+                    if config.answer_style == AnswerStyle.CHOICE:
+                        game_round.question = await self._song_question(
+                            config,
+                            track,
+                            tracks,
+                            mode,
+                            "Wie heißt der Song?" if mode == GameMode.TITLE else "Wer singt das?",
+                        )
+                    # typed, or with too few other songs for options: letters show over time
+                    if game_round.question is None:
+                        game_round.hint = make_hint(
+                            hint_title(track.title)
+                            if mode == GameMode.TITLE
+                            else hint_artist(track.artist),
+                            config.answer_seconds,
+                            config.hint_speed,
+                            self._rng,
+                        )
+                        if game_round.hint is None:
+                            continue
                 if mode not in (GameMode.INTRO, GameMode.LYRICS):
                     game_round.start_position = await self._backend.snippet_start(
                         track, self._window(config, mode), config.snippet_mode
@@ -869,6 +974,65 @@ class QuizEngine:
                     pending.remove(mode)
                 self._changed()
                 break
+
+    async def _song_question(
+        self,
+        config: GameConfig,
+        track: TrackInfo,
+        tracks: list[TrackInfo],
+        mode: GameMode,
+        question: str,
+    ) -> BackgroundQuestion | None:
+        """
+        Return a multiple-choice question on a song, its title or its artist.
+
+        The difficulty sets which wrong answers come first: other songs of the sources on
+        easy, songs of the same artist on normal, similar songs and artists on hard.
+        """
+        others = [t for t in tracks if t.uri != track.uri]
+        self._rng.shuffle(others)
+        same_artist = [t for t in others if t.artist == track.artist]
+        related: list[TrackInfo] = []
+        if config.difficulty != Difficulty.EASY:
+            try:
+                related = await asyncio.wait_for(
+                    self._backend.related_tracks(
+                        track, config.difficulty == Difficulty.HARD or mode == GameMode.ARTIST
+                    ),
+                    RELATED_SECONDS,
+                )
+            except Exception as err:  # noqa: BLE001 - the sources still give wrong answers
+                LOGGER.debug("No related songs for %s: %s", track.uri, err)
+        if mode == GameMode.ARTIST:
+            correct = track.artist
+            near = [t.artist for t in related]
+            far = [t.artist for t in others]
+            if config.difficulty == Difficulty.NORMAL:
+                # half of the wrong artists similar, half from the sources
+                near = [a for pair in itertools.zip_longest(far, near) for a in pair if a]
+            pool = [*near, *far]
+        else:
+            if config.difficulty == Difficulty.EASY:
+                # other artists first, so the right song stands out more
+                ordered = [t for t in others if t.artist != track.artist] + same_artist
+            elif config.difficulty == Difficulty.NORMAL:
+                ordered = [*same_artist, *related, *others]
+            else:
+                ordered = [*related, *same_artist, *others]
+            if mode == GameMode.TITLE:
+                correct = track.title
+                pool = [t.title for t in ordered]
+            else:
+                correct = track.label
+                pool = [t.label for t in ordered]
+        return choice_question(
+            question,
+            correct,
+            pool,
+            rng=self._rng,
+            option_count=config.option_count,
+            keep_order=config.difficulty != Difficulty.EASY,
+        )
 
     async def _prepare_covers(self, game: Game, tracks: list[TrackInfo]) -> None:
         """Make rounds of the songs the AI knows as cover versions."""
@@ -1019,6 +1183,7 @@ class QuizEngine:
             game_round.deadline = now + config.answer_seconds
             game.phase = Phase.ANSWERING
             self._set_timer(config.answer_seconds, self._reveal)
+            self._start_hints(game, game_round)
         self._changed()
         if index + 1 < len(game.rounds):
             self._prepare_next(game, game.rounds[index + 1])
@@ -1094,15 +1259,9 @@ class QuizEngine:
             assert game_round.lyric is not None
             return lyric_points(str(answer.value), game_round.lyric.answer)
         opened = game_round.listen_until or game_round.started_at or answer.at
-        if mode in (GameMode.TITLE, GameMode.ARTIST) and game_round.question is None:
-            track = game_round.track
-            accepted = (
-                title_variants(track.title)
-                if mode == GameMode.TITLE
-                else artist_variants(track.artist)
-            )
-            right = matches(str(answer.value), accepted)
-            return question_points(right, answer.at - opened, game.config.answer_seconds)
+        if game_round.hint is not None:
+            # only right guesses are kept as answers before the reveal
+            return question_points(True, answer.at - opened, game.config.answer_seconds)
         assert game_round.question is not None
         correct = answer.value == game_round.question.correct_index
         if mode == GameMode.INTRO:
@@ -1130,12 +1289,18 @@ class QuizEngine:
             if game.phase not in (Phase.LISTENING, Phase.ANSWERING):
                 return
             self._cancel_timer()
+            self._stop_hints()
             game_round = game.rounds[game.current]
             for token, answer in game_round.answers.items():
                 points = self._points(game, game_round, answer)
                 game_round.points[token] = points
                 if (player := game.players.get(token)) is not None:
                     player.score += points
+            # who did not find the typed answer shows with the last try
+            for token, attempts in game_round.attempts.items():
+                if token not in game_round.answers and attempts:
+                    game_round.answers[token] = Answer(attempts[-1][0], self._clock())
+                    game_round.points[token] = 0
             game.phase = Phase.REVEAL
             if game.config.auto_advance_seconds:
                 game.auto_advance_at = self._clock() + game.config.auto_advance_seconds

@@ -151,3 +151,14 @@ label.field { display: flex; flex-direction: column; gap: 6px; font-weight: 600;
 .confetti i { position: absolute; top: -12px; width: 9px; height: 14px; border-radius: 2px; opacity: 0.9; animation: fall 4s linear 2 both; }
 @keyframes fall { to { transform: translateY(110vh) rotate(540deg); opacity: 0.6; } }
 @media (prefers-reduced-motion: reduce) { .confetti { display: none; } }
+
+/* letters of a typed answer */
+.letters { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 14px; margin: 6px 0; }
+.letters .word { display: inline-flex; gap: 3px; }
+.letters .tile { width: 1.35em; height: 1.7em; border-radius: 6px; background: var(--muted); border: 1px solid var(--border); display: inline-flex; align-items: center; justify-content: center; font-weight: 700; font-size: 18px; text-transform: uppercase; }
+.letters .tile.on { background: var(--card); color: var(--primary); }
+.letters .tile.sep { background: none; border: none; width: auto; }
+.tv .letters .tile, .stage .letters .tile { font-size: 34px; }
+.attempts { display: flex; flex-wrap: wrap; gap: 6px; }
+.attempts .chip { text-decoration: line-through; }
+.attempts .chip.close { text-decoration: none; border-color: var(--warning, #d97706); color: var(--warning, #d97706); }

@@ -88,6 +88,7 @@ from .effects import EFFECTS
 from .game import (
     AI_MODES,
     MODE_LABELS,
+    AnswerStyle,
     Clip,
     Difficulty,
     GameConfig,
@@ -96,6 +97,8 @@ from .game import (
     QuizEngine,
     TrackInfo,
 )
+from .guessing import TypoTolerance
+from .hints import HintSpeed
 from .snippet import SnippetMode, SongAnalysis, choose_start
 from .themes import THEME_PREFIX, ThemeLoader, theme_options
 
@@ -137,6 +140,10 @@ KEEPALIVE_SECONDS: Final = 15.0
 SEARCH_LIMIT: Final = 8
 # how long one song may take to find its release year
 YEAR_LOOKUP_SECONDS: Final = 8
+# wrong answers from the music providers: how long to wait, how many songs and artists
+RELATED_LOOKUP_SECONDS: Final = 6
+RELATED_LIMIT: Final = 24
+RELATED_ARTISTS: Final = 6
 WEB_DIR: Final = Path(__file__).parent / "web"
 MAX_SOURCE_TRACKS: Final = 2000
 # how long after a round of the built-in quiz starts its track before moving it
@@ -471,6 +478,56 @@ class MusicQuizPlus(PluginProvider):
         current_year = time.gmtime().tm_year
         valid = [year for year in years if 1900 <= year <= current_year]
         return min(valid) if valid else None
+
+    async def related_tracks(self, track: Track, similar: bool) -> list[TrackInfo]:
+        """
+        Return songs for wrong answers: of the same artist, or similar songs and artists.
+
+        Like the built-in Music Quiz, hard games take similar tracks and the top tracks of
+        similar artists, which the music providers know; others search the artist's name.
+        """
+        found: list[Track] = []
+        if similar:
+            with contextlib.suppress(Exception):
+                async with asyncio.timeout(RELATED_LOOKUP_SECONDS):
+                    found += await self.mass.music.tracks.similar_tracks(
+                        item_id=track.item_id,
+                        provider_instance_id_or_domain=track.provider,
+                        limit=RELATED_LIMIT,
+                    )
+            if track.artists:
+                artist = track.artists[0]
+                with contextlib.suppress(Exception):
+                    async with asyncio.timeout(RELATED_LOOKUP_SECONDS):
+                        artists = await self.mass.music.artists.similar_artists(
+                            item_id=artist.item_id,
+                            provider_instance_id_or_domain=artist.provider,
+                            limit=RELATED_ARTISTS,
+                        )
+                        for other in artists:
+                            top = await self.mass.music.artists.top_tracks(
+                                item_id=other.item_id,
+                                provider_instance_id_or_domain=other.provider,
+                                limit=None,
+                            )
+                            if top:
+                                found.append(top[0])
+        elif track.artists:
+            with contextlib.suppress(Exception):
+                async with asyncio.timeout(RELATED_LOOKUP_SECONDS):
+                    result = await self.mass.music.search(
+                        track.artists[0].name, [MediaType.TRACK], limit=RELATED_LIMIT
+                    )
+                    found += [
+                        item
+                        for item in result.tracks
+                        if isinstance(item, Track) and item.artist_str == track.artist_str
+                    ]
+        return [
+            TrackInfo(uri=item.uri or "", title=item.name, artist=item.artist_str)
+            for item in found
+            if item.name and item.uri != track.uri
+        ]
 
     async def _track_info(self, track: Track) -> TrackInfo:
         """Return what the game needs of a track."""
@@ -952,7 +1009,11 @@ class MusicQuizPlus(PluginProvider):
             snippet_mode=SnippetMode(str(body.get("snippet_mode") or SnippetMode.SMART)),
             auto_advance_seconds=int(body.get("auto_advance_seconds") or 0),
             teams=int(body.get("teams") or 0),
-            difficulty=Difficulty(str(body.get("difficulty") or Difficulty.EASY)),
+            difficulty=Difficulty(str(body.get("difficulty") or Difficulty.NORMAL)),
+            answer_style=AnswerStyle(str(body.get("answer_style") or AnswerStyle.CHOICE)),
+            option_count=int(body.get("option_count") or 4),
+            hint_speed=HintSpeed(str(body.get("hint_speed") or HintSpeed.NORMAL)),
+            typo_tolerance=TypoTolerance(str(body.get("typo_tolerance") or TypoTolerance.NORMAL)),
             **(
                 {"effects": tuple(str(e) for e in effects)}
                 if isinstance(effects, list) and effects
@@ -998,6 +1059,13 @@ class MassBackend:
     async def stop(self, player_id: str) -> None:
         """Stop the player."""
         await self._provider.stop_player(player_id)
+
+    async def related_tracks(self, track: TrackInfo, similar: bool) -> list[TrackInfo]:
+        """Return songs of the same artist, or similar songs and artists when similar is true."""
+        full_track = self._provider._tracks.get(track.uri)
+        if full_track is None:
+            return []
+        return await self._provider.related_tracks(full_track, similar)
 
     async def find_year(self, track: TrackInfo) -> int | None:
         """Look up the release year of a song that came without one."""
