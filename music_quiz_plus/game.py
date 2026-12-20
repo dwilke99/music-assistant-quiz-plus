@@ -72,6 +72,8 @@ FADE_OUT: Final = 2.5
 SHORT_FADE: Final = 0.3
 # how long to wait for songs of the same or similar artists, for wrong answers
 RELATED_SECONDS: Final = 8.0
+# how long to wait for the check whether a song streams
+PLAYABLE_SECONDS: Final = 10.0
 # how long a song may take to find its synced lyrics
 LYRICS_TIMEOUT: Final = 10
 # songs per AI request when looking for cover versions
@@ -335,6 +337,9 @@ class Backend(Protocol):
 
     async def find_year(self, track: TrackInfo) -> int | None:
         """Look up the release year of a song that came without one, None when unknown."""
+
+    async def playable(self, track: TrackInfo) -> bool:
+        """Return whether the music service gives a stream of the song right now."""
 
     async def related_tracks(self, track: TrackInfo, similar: bool) -> list[TrackInfo]:
         """Return songs of the same artist, or similar songs and artists when similar is true."""
@@ -918,6 +923,10 @@ class QuizEngine:
         for track in tracks[: config.round_count * SPARE_SONG_FACTOR]:
             if len(game.rounds) >= config.round_count or self.game is not game:
                 break
+            # a song the music service does not stream (any more, or in this country)
+            # would make a silent round: leave it out
+            if not await self._playable(track):
+                continue
             if config.mode == GameMode.MIXED:
                 # every mode once per pass, in random order; a song that does not fit a mode
                 # (no year, no lyrics) takes the next one, and never the mode of the last round
@@ -982,6 +991,17 @@ class QuizEngine:
                     pending.remove(mode)
                 self._changed()
                 break
+
+    async def _playable(self, track: TrackInfo) -> bool:
+        """Return whether a song can be played; True when the check itself fails."""
+        try:
+            return await asyncio.wait_for(self._backend.playable(track), PLAYABLE_SECONDS)
+        except TimeoutError:
+            LOGGER.debug("No answer whether %s plays, trying it anyway", track.uri)
+            return True
+        except Exception as err:  # noqa: BLE001 - a broken check must not drop songs
+            LOGGER.debug("Could not check %s: %s", track.uri, err)
+            return True
 
     async def _song_question(
         self,
@@ -1179,7 +1199,22 @@ class QuizEngine:
         game.auto_advance_at = None
         game.error = None
         config = game.config
-        await self._play_clip(game, game_round)
+        if not await self._play_clip(game, game_round):
+            # a silent round helps nobody: the next song takes its place
+            LOGGER.warning("Skipping %s, it does not play", game_round.track.uri)
+            del game.rounds[index]
+            if index < len(game.rounds):
+                await self._start_round(index)
+                return
+            if game.preparing:
+                game.current = index - 1 if index else None
+                game.advance_waiting = index > 0
+                self._changed()
+                return
+            game.phase = Phase.FINISHED if index else Phase.LOBBY
+            game.current = index - 1 if index else None
+            self._changed()
+            return
         now = self._clock()
         game_round.started_at = now
         if game_round.mode == GameMode.FACTS:
@@ -1227,24 +1262,31 @@ class QuizEngine:
         self._schedule_stage(game_round, self._clock())
         self._changed()
 
-    async def _play_clip(self, game: Game, game_round: Round) -> None:
-        """Play the clip of a round; play the song itself when no clip can be made."""
+    async def _play_clip(self, game: Game, game_round: Round) -> bool:
+        """
+        Play the clip of a round; play the song itself when no clip can be made.
+
+        Return False when nothing plays.
+        """
         config = game.config
         clip = self._clip(config, game_round)
         try:
             await self._backend.play_clip(config.player_id, game_round.track, clip)
             game_round.clip_until = self._clock() + clip.duration if clip.duration else None
-            return
+            return True
         except Exception as err:
             LOGGER.warning("Could not play a clip of %s: %s", game_round.track.uri, err)
+            game.error = f"Abspielen fehlgeschlagen: {err}"
             if game_round.mode in (GameMode.INTRO, GameMode.EFFECTS, GameMode.LYRICS):
-                game.error = f"Abspielen fehlgeschlagen: {err}"
-                return
+                return False
         try:
             await self._backend.play(config.player_id, game_round.track, clip.start)
+            game.error = None
+            return True
         except Exception as err:
             LOGGER.warning("Could not play %s: %s", game_round.track.uri, err)
             game.error = f"Abspielen fehlgeschlagen: {err}"
+            return False
 
     def _prepare_next(self, game: Game, game_round: Round) -> None:
         """Make the clip of the next round ready while this one runs."""

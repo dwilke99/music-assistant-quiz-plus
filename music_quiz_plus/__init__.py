@@ -72,6 +72,7 @@ from music_assistant_models.enums import (
     EventType,
     ExternalID,
     MediaType,
+    PlaybackState,
     QueueOption,
 )
 from music_assistant_models.media_items import (
@@ -132,6 +133,11 @@ BUTTON_DEBOUNCE: Final = 1.5
 CLIP_FORMAT: Final = AudioFormat(
     content_type=ContentType.PCM_S16LE, sample_rate=44100, bit_depth=16, channels=2
 )
+# the loudness of every clip in LUFS, the default target of Music Assistant
+CLIP_LOUDNESS: Final = -14
+# how long to wait for the player to start a clip, and how often to look
+START_CHECK_SECONDS: Final = 8.0
+START_CHECK_STEP: Final = 0.5
 # clips kept in memory: the running round's, the next one's and a few before
 MAX_CLIPS: Final = 4
 CLIP_FILE: Final = "Musikquiz.wav"
@@ -571,11 +577,44 @@ class MusicQuizPlus(PluginProvider):
         clip_id = await self.clip_id(uri, clip)
         url = f"{self.companion_url}/clip/{clip_id}/{CLIP_FILE}"
         with system_auth_context():
-            queues = self.mass.player_queues
+            await self._start_and_check(player_id, url)
+
+    async def _start_and_check(self, player_id: str, url: str) -> None:
+        """Play a URL and make sure the player started; try once more when it did not."""
+        queues = self.mass.player_queues
+        for attempt in range(2):
             queue = queues.get_active_queue(player_id)
             await queues.play_media(
                 queue.queue_id if queue else player_id, url, option=QueueOption.REPLACE
             )
+            for _ in range(int(START_CHECK_SECONDS / START_CHECK_STEP)):
+                await asyncio.sleep(START_CHECK_STEP)
+                player = self.mass.players.get_player(player_id)
+                if player is None or player.playback_state == PlaybackState.PLAYING:
+                    return
+            self.logger.warning(
+                "%s did not start playing the clip (try %s)", player_id, attempt + 1
+            )
+        raise GameError("Der Player startet die Wiedergabe nicht.")
+
+    async def playable(self, uri: str) -> bool:
+        """Return whether a music service gives a stream of a track right now."""
+        with system_auth_context():
+            track = self._tracks.get(uri) or await self.mass.music.get_item_by_uri(uri)
+            if not isinstance(track, Track):
+                return False
+            for mapping in track.provider_mappings:
+                provider = self.mass.get_provider(mapping.provider_instance)
+                if not mapping.available or not isinstance(provider, MusicProvider):
+                    continue
+                if not provider.available:
+                    continue
+                try:
+                    await provider.get_stream_details(mapping.item_id, MediaType.TRACK)
+                    return True
+                except Exception as err:  # noqa: BLE001 - the next service may stream it
+                    self.logger.debug("No stream of %s at %s: %s", uri, provider.domain, err)
+        return False
 
     async def clip_id(self, uri: str, clip: Clip) -> str:
         """Return the id of a clip, making it when it is not made or being made yet."""
@@ -1064,6 +1103,10 @@ class MassBackend:
         """Stop the player."""
         await self._provider.stop_player(player_id)
 
+    async def playable(self, track: TrackInfo) -> bool:
+        """Return whether the music service gives a stream of the song right now."""
+        return await self._provider.playable(track.uri)
+
     async def related_tracks(self, track: TrackInfo, similar: bool) -> list[TrackInfo]:
         """Return songs of the same artist, or similar songs and artists when similar is true."""
         full_track = self._provider._tracks.get(track.uri)
@@ -1084,8 +1127,9 @@ class MassBackend:
 
 
 def clip_shaping_filters(clip: Clip) -> list[str]:
-    """Return the ffmpeg filters that put the effect and the fades on a cut clip."""
-    filters = list(clip.filters)
+    """Return the ffmpeg filters that put the effect, the loudness and the fades on a clip."""
+    # every clip as loud as the others, at the loudness Music Assistant normalizes songs to
+    filters = [*clip.filters, f"loudnorm=I={CLIP_LOUDNESS}:TP=-1.5:LRA=11"]
     if clip.fade_in > 0:
         filters.append(f"afade=t=in:d={clip.fade_in:.2f}")
     if clip.fade_out > 0:

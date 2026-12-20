@@ -47,6 +47,8 @@ class FakeBackend:
         self.lyrics: dict[str, str] = {}
         self.clips_fail = False
         self.related: list[TrackInfo] = []
+        self.unplayable: set[str] = set()
+        self.clip_fails_for: set[str] = set()
         self.related_asked: list[bool] = []
 
     async def load_tracks(self, source_uris: list[str]) -> list[TrackInfo]:
@@ -59,7 +61,7 @@ class FakeBackend:
         self.played.append((player_id, track.uri, start_position))
 
     async def play_clip(self, player_id: str, track: TrackInfo, clip: Clip) -> None:
-        if self.clips_fail:
+        if self.clips_fail or track.uri in self.clip_fails_for:
             raise RuntimeError("no stream")
         self.clips.append((player_id, track.uri, clip))
 
@@ -71,6 +73,9 @@ class FakeBackend:
 
     async def get_lyrics(self, track: TrackInfo) -> str | None:
         return self.lyrics.get(track.uri)
+
+    async def playable(self, track: TrackInfo) -> bool:
+        return track.uri not in self.unplayable
 
     async def related_tracks(self, track: TrackInfo, similar: bool) -> list[TrackInfo]:
         self.related_asked.append(similar)
@@ -833,3 +838,32 @@ async def test_right_answers_score_by_their_order() -> None:
         await engine.answer(token, wrong if index == 2 else question.correct_index)
     points = [engine.game.rounds[0].points[t] for t in tokens]
     assert points == [1000, 750, 0, 500, 250]
+
+
+async def test_songs_that_do_not_play_are_left_out() -> None:
+    """Songs without a stream are skipped when preparing; a clip failing at the start too."""
+    songs = [TrackInfo(uri=f"s{i}", title=f"Song {i}", artist=f"Band {i}") for i in range(10)]
+    backend = FakeBackend(tracks=songs)
+    backend.unplayable = {"s0", "s1"}
+    engine = QuizEngine(backend, lambda: None, rng=random.Random(1))
+    await engine.create(
+        GameConfig(
+            mode=GameMode.INTRO,
+            source_uris=["x"],
+            player_id="p",
+            round_count=3,
+            auto_advance_seconds=0,
+        )
+    )
+    while engine.game.preparing:
+        await asyncio.sleep(0.01)
+    uris = [r.track.uri for r in engine.game.rounds]
+    assert len(uris) == 3 and not {"s0", "s1"} & set(uris)
+    backend.clip_fails_for = {uris[0]}
+    engine.join("Anna")
+    await engine.start()
+    game = engine.game
+    assert game.phase == Phase.ANSWERING
+    assert game.rounds[game.current].track.uri == uris[1]
+    assert len(game.rounds) == 2
+    await engine.end()
